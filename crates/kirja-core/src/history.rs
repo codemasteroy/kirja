@@ -75,6 +75,11 @@ fn party_key(description: &str) -> Option<String> {
     description_key(&words.join(" "))
 }
 
+/// Whether `description` names a seller or buyer, and not only the type of a payment.
+pub fn names_party(description: &str) -> bool {
+    party_key(description).is_some()
+}
+
 /// The latest voucher for each description and each other party.
 pub struct VoucherHistory<'a> {
     by_description: HashMap<String, &'a Voucher>,

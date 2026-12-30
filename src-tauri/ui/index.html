@@ -170,6 +170,7 @@
               <span id="editing-draft-label">Muokataan luonnosta</span>
               <div id="editing-draft-notes" class="draft-edit-notes hidden"></div>
             </div>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-draft-suggest" title="Kielimalli tällä tietokoneella ehdottaa tiliä">Ehdota tiliöintiä</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-draft-edit">Peruuta luonnoksen muokkaus</button>
           </div>
 
@@ -633,6 +634,7 @@
               </div>
               <div class="form-footer" style="margin-top: 10px;">
                 <button type="button" class="btn btn-ghost" id="btn-csv-reset">Aloita alusta</button>
+                <button type="button" class="btn btn-secondary hidden" id="btn-csv-suggest" title="Kielimalli tällä tietokoneella ehdottaa tiliä ostoille, joilta se puuttuu">Ehdota puuttuvat tilit</button>
                 <button type="button" class="btn btn-primary" id="btn-csv-commit">Kirjaa tapahtumat kirjanpitoon</button>
               </div>
             </div>
@@ -810,6 +812,20 @@
           </div>
 
           <div id="drafts-list" class="stack" style="margin-bottom: 18px;"></div>
+
+          <div class="card hidden" id="model-card" style="margin-bottom: 18px;">
+            <h2 style="margin: 0 0 4px;">Tiliehdotukset kielimallilla (kokeilu)</h2>
+            <p class="muted" style="margin: 0;">
+              Kielimalli ehdottaa kulutiliä tiliotteen ostoille ja puhelimella kuvatuille kuiteille, kun samalta myyjältä ei ole aiempaa tositetta. Se toimii tällä tietokoneella, eikä kirjanpitosi tietoja lähetetä minnekään. Malli voi erehtyä: tarkista jokainen ehdotus.
+            </p>
+            <p id="model-status" role="status" style="margin: 10px 0;"></p>
+            <progress id="model-progress" class="hidden" aria-label="Mallin lataus" style="display: block; width: 100%; margin-bottom: 14px;"></progress>
+            <div class="btn-group" style="flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary" id="btn-model-download"></button>
+              <button type="button" class="btn btn-secondary" id="btn-model-cancel">Keskeytä lataus</button>
+              <button type="button" class="btn btn-ghost" id="btn-model-delete">Poista malli</button>
+            </div>
+          </div>
 
           <div class="card mcp-config-card">
             <div class="csv-card-head">

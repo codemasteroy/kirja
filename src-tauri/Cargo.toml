@@ -21,6 +21,7 @@ kirja-storage.workspace = true
 kirja-import.workspace = true
 kirja-reports.workspace = true
 kirja-mcp.workspace = true
+kirja-suggest.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 serde.workspace = true

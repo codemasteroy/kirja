@@ -1,0 +1,392 @@
+//! Suggestions from the language model on this computer, see `kirja-suggest`. It is used only after
+//! the user has downloaded it, and only when the user asks. Nothing here changes the ledger.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+use chrono::NaiveDate;
+use kirja_capture::{purchase_lines, LineSuggester, SuggestedLine, DEFAULT_DESCRIPTION};
+use kirja_core::{names_party, Account, ReceiptMimeType, VatCode};
+use kirja_storage::LedgerStore;
+use kirja_suggest::download::{ModelFile, MODEL, PHOTO_MODEL};
+use kirja_suggest::process::{helper_path, ModelProcess};
+use kirja_suggest::protocol::Start;
+use kirja_suggest::{
+    computer, purchase_vat, question, seller_from_photo, PurchaseAccounts, PurchaseVat,
+    MIN_CONFIDENCE, PHOTO_REQUEST,
+};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, Runtime, State};
+
+use super::{open_confirmed, AppState, STATE_LOST};
+
+#[derive(Default)]
+pub struct LocalModel {
+    /// Where the model files are. Tests set these, and the app uses its data folder and the helper
+    /// next to it.
+    dir: Option<PathBuf>,
+    helper: Option<PathBuf>,
+    files: Option<[ModelFile; 2]>,
+    /// The running helper. It ends by itself when it has had no questions for a while.
+    process: Mutex<Option<ModelProcess>>,
+    is_downloading: AtomicBool,
+    cancel: AtomicBool,
+    downloaded_bytes: AtomicU64,
+}
+
+impl LocalModel {
+    #[cfg(all(test, unix))]
+    pub fn for_test(dir: PathBuf, helper: PathBuf, files: [ModelFile; 2]) -> Self {
+        Self {
+            dir: Some(dir),
+            helper: Some(helper),
+            files: Some(files),
+            ..Self::default()
+        }
+    }
+
+    fn dir<R: Runtime>(&self, app: &AppHandle<R>) -> Result<PathBuf, String> {
+        match &self.dir {
+            Some(dir) => Ok(dir.clone()),
+            None => app
+                .path()
+                .app_local_data_dir()
+                .map(|d| d.join("models"))
+                .map_err(|e| format!("Mallin kansiota ei löydy: {e}")),
+        }
+    }
+
+    fn helper(&self) -> Option<PathBuf> {
+        self.helper.clone().or_else(helper_path)
+    }
+
+    /// The model, and its part that reads photos.
+    fn files(&self) -> [ModelFile; 2] {
+        self.files.unwrap_or([MODEL, PHOTO_MODEL])
+    }
+
+    /// Run `ask` with the helper, started for these accounts.
+    fn with_process<T>(
+        &self,
+        dir: &Path,
+        accounts: PurchaseAccounts,
+        ask: impl FnOnce(&mut ModelProcess) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let helper = self
+            .helper()
+            .ok_or("Kielimallin apuohjelma puuttuu kirjan kansiosta.")?;
+        if let Some(reason) = computer::unsuitable_reason() {
+            return Err(reason);
+        }
+        let mut process = self.process.lock().map_err(|_| STATE_LOST.to_string())?;
+        // After the lock, because the files can be deleted while this waits.
+        let [model, photos] = self.files();
+        if !model.is_installed(dir) {
+            return Err("Kielimallia ei ole ladattu.".into());
+        }
+        let text = |file: ModelFile| {
+            let path = file.path(dir);
+            path.to_str()
+                .map(str::to_string)
+                .ok_or("Mallin kansion nimessä on merkkejä, joita malli ei osaa lukea.")
+        };
+        let start = Start {
+            model: text(model)?,
+            projector: photos.is_installed(dir).then(|| text(photos)).transpose()?,
+            instructions: accounts.instructions,
+            choices: accounts.codes,
+        };
+        if !process.as_mut().is_some_and(|p| p.is_for(&start)) {
+            // Two models don't fit in the memory.
+            *process = None;
+            *process = Some(ModelProcess::start(&helper, start)?);
+        }
+        match process.as_mut() {
+            Some(p) => ask(p),
+            None => Err(STATE_LOST.into()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ModelStatus {
+    /// Whether this version of the app has the helper program.
+    is_available: bool,
+    /// Why the model can't be run on this computer.
+    unsuitable_reason: Option<String>,
+    is_installed: bool,
+    reads_photos: bool,
+    is_downloading: bool,
+    /// Of the files that are not whole yet.
+    downloaded_bytes: u64,
+    model_bytes: u64,
+    photo_bytes: u64,
+}
+
+#[tauri::command]
+pub fn get_model_status<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<ModelStatus, String> {
+    let local = &state.local_model;
+    let dir = local.dir(&app)?;
+    let files = local.files();
+    let is_downloading = local.is_downloading.load(Relaxed);
+    Ok(ModelStatus {
+        is_available: local.helper().is_some(),
+        unsuitable_reason: computer::unsuitable_reason(),
+        is_installed: files[0].is_installed(&dir),
+        reads_photos: files.iter().all(|f| f.is_installed(&dir)),
+        is_downloading,
+        downloaded_bytes: if is_downloading {
+            local.downloaded_bytes.load(Relaxed)
+        } else {
+            let unfinished = files.iter().filter(|f| !f.is_installed(&dir));
+            unfinished.map(|f| f.downloaded_bytes(&dir)).sum()
+        },
+        model_bytes: files[0].bytes,
+        photo_bytes: files[1].bytes,
+    })
+}
+
+/// Download the model, or with `photos` its part that reads photos. Goes on from where an earlier
+/// download ended.
+#[tauri::command]
+pub async fn download_model<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    photos: bool,
+) -> Result<(), String> {
+    let local = Arc::clone(&state.local_model);
+    if local.helper().is_none() {
+        return Err("Kielimallin apuohjelma puuttuu kirjan kansiosta.".into());
+    }
+    if let Some(reason) = computer::unsuitable_reason() {
+        return Err(reason);
+    }
+    let dir = local.dir(&app)?;
+    if local.is_downloading.swap(true, Relaxed) {
+        return Err("Mallia ladataan jo.".into());
+    }
+    local.cancel.store(false, Relaxed);
+    local.downloaded_bytes.store(0, Relaxed);
+    let worker = Arc::clone(&local);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let file = worker.files()[usize::from(photos)];
+        file.download(&dir, &worker.downloaded_bytes, &worker.cancel)
+    })
+    .await;
+    local.is_downloading.store(false, Relaxed);
+    result.map_err(|e| format!("Mallin lataus epäonnistui: {e}"))?
+}
+
+#[tauri::command]
+pub fn cancel_model_download(state: State<'_, AppState>) {
+    state.local_model.cancel.store(true, Relaxed);
+}
+
+/// End the model and delete its files.
+#[tauri::command]
+pub async fn delete_model<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let local = Arc::clone(&state.local_model);
+    let dir = local.dir(&app)?;
+    blocking(move || {
+        // Waits for a suggestion that is being made: Windows doesn't delete open files.
+        let mut process = local.process.lock().map_err(|_| STATE_LOST.to_string())?;
+        if local.is_downloading.load(Relaxed) {
+            return Err("Mallia ladataan. Keskeytä lataus ensin.".into());
+        }
+        *process = None;
+        for file in local.files() {
+            file.delete(&dir)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("Mallin käyttö epäonnistui: {e}"))?
+}
+
+/// What the model is asked with, read from the ledger.
+struct Books {
+    accounts: Vec<Account>,
+    vat_codes: Vec<VatCode>,
+}
+
+impl Books {
+    fn read(store: &LedgerStore) -> Result<Self, String> {
+        Ok(Self {
+            accounts: store.list_accounts().map_err(|e| e.to_string())?,
+            vat_codes: store.list_vat_codes().map_err(|e| e.to_string())?,
+        })
+    }
+
+    fn purchase_accounts(&self) -> Result<PurchaseAccounts, String> {
+        PurchaseAccounts::new(&self.accounts)
+            .ok_or_else(|| "Tilikartassa ei ole kulutilejä.".to_string())
+    }
+
+    /// The account the model is sure enough about, with the VAT of a purchase on `date`.
+    fn choose(
+        &self,
+        process: &mut ModelProcess,
+        text: &str,
+        date: NaiveDate,
+    ) -> Result<Option<(&Account, PurchaseVat<'_>)>, String> {
+        if !names_party(text) {
+            return Ok(None);
+        }
+        let (code, confidence) = process.choose(question(text))?;
+        if confidence < MIN_CONFIDENCE {
+            return Ok(None);
+        }
+        let account = self.accounts.iter().find(|a| a.code == code);
+        Ok(account.and_then(|a| Some((a, purchase_vat(a, &self.vat_codes, date)?))))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SuggestedAccount {
+    account_code: String,
+    vat_rate: String,
+    vat_code: Option<String>,
+    vat_account: Option<String>,
+}
+
+/// The account of a purchase from its text on a bank statement, or nothing if the model isn't sure.
+#[tauri::command]
+pub async fn suggest_purchase_account<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    ledger_path: String,
+    text: String,
+    entry_date: NaiveDate,
+) -> Result<Option<SuggestedAccount>, String> {
+    let local = Arc::clone(&state.local_model);
+    let dir = local.dir(&app)?;
+    let books = Books::read(&open_confirmed(&state, &ledger_path, "Tiliä ei ehdotettu")?)?;
+    blocking(move || {
+        local.with_process(&dir, books.purchase_accounts()?, |process| {
+            let chosen = books.choose(process, &text, entry_date)?;
+            Ok(chosen.map(|(account, vat)| {
+                let (code, vat_account) = match vat {
+                    PurchaseVat::None => (None, None),
+                    PurchaseVat::Deductible(code, account) => (Some(code), Some(account)),
+                };
+                SuggestedAccount {
+                    account_code: account.code.clone(),
+                    vat_rate: code.map_or("0".into(), |c| c.rate.normalize().to_string()),
+                    vat_code: code.map(|c| c.code.clone()),
+                    vat_account: vat_account.map(str::to_string),
+                }
+            }))
+        })
+    })
+    .await
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ReceiptSuggestion {
+    /// The seller and the purchases, if the model read them from the photo.
+    description: Option<String>,
+    /// Empty if there is nothing to suggest.
+    lines: Vec<SuggestedLine>,
+    /// The account the model chose. Missing when the lines are from an earlier voucher.
+    chosen_account: Option<String>,
+}
+
+/// The lines of a phone receipt that has none. `description` is what the form has now. If it names
+/// no seller, the model reads the photo first.
+#[tauri::command]
+pub async fn suggest_receipt_lines<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    ledger_path: String,
+    draft_id: String,
+    description: String,
+) -> Result<ReceiptSuggestion, String> {
+    let local = Arc::clone(&state.local_model);
+    let dir = local.dir(&app)?;
+    let store = open_confirmed(&state, &ledger_path, "Tiliöintiä ei ehdotettu")?;
+    let draft = store
+        .get_staged_voucher(&draft_id)
+        .map_err(|e| e.to_string())?;
+    if !LineSuggester::is_for(&draft) {
+        return Err("Luonnos ei ole puhelimesta tuotu kuitti ilman tiliöintejä.".into());
+    }
+    let fy = store
+        .get_fiscal_year(&draft.fiscal_year_id)
+        .map_err(|e| e.to_string())?;
+    let vouchers = store
+        .list_recent_vouchers(fy.start_date)
+        .map_err(|e| e.to_string())?;
+    let books = Books::read(&store)?;
+    let description = description.trim().to_string();
+    let photo = if description.is_empty() || description == DEFAULT_DESCRIPTION {
+        if !local.files()[1].is_installed(&dir) {
+            return Err("Kirjoita selitteeseen myyjä, tai lataa myös kuvien luku (F8).".into());
+        }
+        let receipts = store
+            .list_staged_voucher_receipts(&draft_id)
+            .map_err(|e| e.to_string())?;
+        let first = receipts
+            .iter()
+            .find(|r| r.mime_type != ReceiptMimeType::Pdf.as_str())
+            .ok_or("Kuitissa ei ole kuvaa, jota malli osaa lukea. Kirjoita myyjä selitteeseen.")?;
+        let receipt = store
+            .get_staged_receipt(&first.id)
+            .map_err(|e| e.to_string())?;
+        Some(receipt.content)
+    } else {
+        None
+    };
+    drop(store);
+
+    blocking(move || {
+        let suggester = LineSuggester::new(&vouchers, &books.accounts, &books.vat_codes);
+        local.with_process(&dir, books.purchase_accounts()?, |process| {
+            let read = match &photo {
+                Some(photo) => {
+                    let answer = process.read_photo(photo, PHOTO_REQUEST)?;
+                    match seller_from_photo(&answer) {
+                        Some(text) => Some(text),
+                        None => return Ok(ReceiptSuggestion::default()),
+                    }
+                }
+                None => None,
+            };
+            let text = read.as_deref().unwrap_or(&description);
+            if let Some(lines) = suggester.suggest_like(&draft, text) {
+                return Ok(ReceiptSuggestion {
+                    description: read,
+                    lines,
+                    chosen_account: None,
+                });
+            }
+            let chosen = books.choose(process, text, draft.entry_date)?;
+            let lines = chosen.map(|(account, vat)| {
+                let vat = match vat {
+                    PurchaseVat::None => None,
+                    PurchaseVat::Deductible(code, account) => Some((code, account)),
+                };
+                purchase_lines(&draft, &account.code, vat)
+            });
+            Ok(ReceiptSuggestion {
+                description: read,
+                lines: lines.unwrap_or_default(),
+                chosen_account: chosen.map(|(a, _)| a.code.clone()),
+            })
+        })
+    })
+    .await
+}

@@ -45,7 +45,7 @@ pub const MAX_PACKAGE_BYTES: usize = PREFIX_BYTES + MAX_HEADER_BYTES + MAX_TOTAL
 
 /// `StagedVoucher::source` of drafts created from packages.
 pub const DRAFT_SOURCE: &str = "mobile";
-const DEFAULT_DESCRIPTION: &str = "Kuitti puhelimesta";
+pub const DEFAULT_DESCRIPTION: &str = "Kuitti puhelimesta";
 const TOTAL_PREFIX: &str = "Kuitin summa: ";
 const TOTAL_SUFFIX: &str = " €";
 const TOTAL_MISSING: &str = "Kuitin summa puuttuu";
@@ -645,10 +645,10 @@ impl<'a> LineSuggester<'a> {
         if !Self::is_for(draft) {
             return Vec::new();
         }
-        let total = draft.notes.as_deref().and_then(total_from_notes);
-        if let Some(v) = self.history.find(&draft.description) {
-            return self.lines_like(v, total, draft.entry_date);
+        if let Some(lines) = self.suggest_like(draft, &draft.description) {
+            return lines;
         }
+        let total = draft.notes.as_deref().and_then(total_from_notes);
         if total.is_none() {
             return Vec::new();
         }
@@ -662,6 +662,17 @@ impl<'a> LineSuggester<'a> {
                 vat_amount: None,
             })
             .into()
+    }
+
+    /// The lines of the latest voucher of the seller that `text` names, with the total of `draft`.
+    /// For a text that is not in the draft, such as one read from the photo.
+    pub fn suggest_like(&self, draft: &StagedVoucher, text: &str) -> Option<Vec<SuggestedLine>> {
+        if !Self::is_for(draft) {
+            return None;
+        }
+        let total = draft.notes.as_deref().and_then(total_from_notes);
+        let voucher = self.history.find(text)?;
+        Some(self.lines_like(voucher, total, draft.entry_date))
     }
 
     fn lines_like(
@@ -702,10 +713,7 @@ impl<'a> LineSuggester<'a> {
         let posting = SimplePosting::of(voucher, Side::Credit)?;
         let vat_line = posting.vat?;
         let code = posting.vat_code_on(self.vat_codes, date).ok()??;
-        let (net, vat) = split_gross_to_net_and_vat(total, code.rate);
-        if net <= Decimal::ZERO || vat <= Decimal::ZERO {
-            return None;
-        }
+        let (net, vat) = split_total(total, code.rate)?;
         let line = |l: &VoucherLine, amount| SuggestedLine {
             account_code: l.account_code.clone(),
             side: l.side,
@@ -726,6 +734,51 @@ impl<'a> LineSuggester<'a> {
             line(posting.payment, total),
         ])
     }
+}
+
+/// The net amount and VAT in `total`, both with two decimals, or `None` if it is too small for VAT.
+fn split_total(total: Decimal, rate: Decimal) -> Option<(Decimal, Decimal)> {
+    let (mut net, mut vat) = split_gross_to_net_and_vat(total, rate);
+    net.rescale(2);
+    vat.rescale(2);
+    (net > Decimal::ZERO && vat > Decimal::ZERO).then_some((net, vat))
+}
+
+/// The lines of a purchase to `account` for a phone receipt, with the VAT code and VAT account if
+/// there is VAT. The user chooses how it was paid, so that account is empty.
+pub fn purchase_lines(
+    draft: &StagedVoucher,
+    account: &str,
+    vat: Option<(&VatCode, &str)>,
+) -> Vec<SuggestedLine> {
+    let total = draft.notes.as_deref().and_then(total_from_notes);
+    let line = |account: &str, side, amount| SuggestedLine {
+        account_code: account.to_string(),
+        side,
+        amount,
+        vat_code: None,
+        vat_rate: None,
+        vat_amount: None,
+    };
+    let payment = line("", Side::Credit, total);
+    let Some((code, vat_account)) = vat else {
+        return vec![line(account, Side::Debit, total), payment];
+    };
+    let split = total.and_then(|t| split_total(t, code.rate));
+    if total.is_some() && split.is_none() {
+        return vec![line(account, Side::Debit, total), payment];
+    }
+    let (net, vat) = split.unzip();
+    vec![
+        SuggestedLine {
+            vat_code: Some(code.code.clone()),
+            vat_rate: Some(code.rate),
+            vat_amount: vat,
+            ..line(account, Side::Debit, net)
+        },
+        line(vat_account, Side::Debit, vat),
+        payment,
+    ]
 }
 
 fn line_count(voucher: &Voucher, side: Side) -> usize {
@@ -1223,6 +1276,47 @@ mod tests {
             );
             assert_eq!(lines[0].vat_code.as_deref(), kept);
         }
+    }
+
+    #[test]
+    fn a_chosen_account_gives_the_lines_of_a_purchase() {
+        use Side::{Credit, Debit};
+        let mut draft = stored(sample().to_staged_input("fy", "MU"));
+        let code = VatCode {
+            code: "OSTO255".into(),
+            description: String::new(),
+            rate: Decimal::new(255, 1),
+            direction: VatDirection::Purchase,
+            vat_account_code: Some("1763".into()),
+            is_active: true,
+        };
+        let some = |s: &str| Some(s.to_string());
+        let vat = Some((&code, "1763"));
+        let lines = purchase_lines(&draft, "4000", vat);
+        assert_eq!(
+            brief(&lines),
+            [
+                ("4000", Debit, some("983.67")),
+                ("1763", Debit, some("250.83")),
+                ("", Credit, some("1234.50"))
+            ]
+        );
+        assert_eq!(lines[0].vat_code.as_deref(), Some("OSTO255"));
+        assert_eq!(lines[0].vat_amount, lines[1].amount);
+        let whole = [("4000", Debit, some("0.01")), ("", Credit, some("0.01"))];
+        draft.notes = Some("Kuitin summa: 0,01 €".into());
+        assert_eq!(brief(&purchase_lines(&draft, "4000", vat)), whole);
+        assert_eq!(brief(&purchase_lines(&draft, "4000", None)), whole);
+        draft.notes = None;
+        let open = purchase_lines(&draft, "4000", vat);
+        assert_eq!(
+            brief(&open),
+            [
+                ("4000", Debit, None),
+                ("1763", Debit, None),
+                ("", Credit, None)
+            ]
+        );
     }
 
     #[test]

@@ -69,6 +69,7 @@ Use only made-up data. Never commit a real ledger, bank statement or receipt, no
 | Receipt packages (`.kuitti`) | `crates/kirja-capture` | Fuzzed, format in [docs/CAPTURE_FORMAT.md](docs/CAPTURE_FORMAT.md) |
 | Tappio, CAMT.053, CSV import | `crates/kirja-import` | Fuzzed, see [fuzz/README.md](fuzz/README.md) |
 | Reports, PDFs, Finvoice | `crates/kirja-reports` | |
+| Account suggestions from a local language model | `crates/kirja-suggest`, `model-helper` | See [model-helper/README.md](model-helper/README.md) |
 | MCP server for AI assistants | `crates/kirja-mcp` | [AGENTS.md](crates/kirja-mcp/AGENTS.md) |
 | CLI | `crates/kirja-cli` | `--help` output is snapshot-tested |
 | Desktop app and UI | `src-tauri` | [AGENTS.md](src-tauri/AGENTS.md) |

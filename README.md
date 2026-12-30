@@ -210,6 +210,17 @@ The desktop app is built with [Tauri v2](https://tauri.app/). To run it from sou
 cargo run -p kirja-desktop
 ```
 
+### Account suggestions from a local language model (experimental)
+
+The app can suggest an expense account for bank purchases and phone receipts from a seller that has no earlier voucher. A small language model (Gemma 4 E2B, 2.6 GB) does this on your own computer, and no ledger data leaves it. It needs 8 GB of memory but no graphics card. It is off until you download the model in *Luonnokset* (`F8`), which also has a button for deleting it. The model only picks one of your accounts. VAT and amounts are calculated by kirja, a suggestion the model isn't sure about is not shown, and nothing is booked before you do it.
+
+Released versions don't have this yet. To try it, build the helper program that runs the model, which needs CMake and Clang (see [`model-helper/README.md`](model-helper/README.md)):
+
+```bash
+./scripts/build-model-helper.sh
+cargo run -p kirja-desktop
+```
+
 ### Screenshots
 
 #### Voucher entry (*Tositesyöttö*, `F2`)
@@ -297,7 +308,7 @@ System, light and dark themes, matched by the native window frame:
 - **Double entry:** Every committed voucher (*tosite*) balances, $\sum \text{Debit} = \sum \text{Credit} > 0$, uses active postable accounts and falls in an open fiscal year outside locked VAT periods. The only exception is a voucher with no lines (0.00 €), such as a voided voucher imported from Tappio.
 - **Audit trail that cannot be edited:** Committed vouchers, their lines, receipts and locked periods cannot be changed or deleted. This is enforced in the Rust code and by 20 SQLite `BEFORE UPDATE` / `BEFORE DELETE` / period-guard triggers, plus triggers that stop lines from being added to a saved voucher and protect finalized invoices. Errors are fixed with a correcting voucher (*korjaustosite*) that refers to the original. Voucher numbers are gapless per fiscal year and series.
 - **One portable file:** Organization details, chart of accounts, fiscal years, vouchers, VAT period locks and receipts live in one `.kirja` SQLite file (`WAL` mode, `foreign_keys = ON`, `synchronous = FULL`). To back it up, close kirja and any MCP server using the ledger, then copy the file. If a `-wal` file (such as `yritys.kirja-wal`) remains next to it, it may hold recent entries: copy both files together.
-- **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja collects no telemetry and sends no ledger data anywhere. The only network request is the desktop app's daily check for a newer version: it reads the latest version number from `https://kirjanpito.work/version.json`, sends only the app version, never downloads or installs anything, and can be turned off in the About dialog. The CLI and the MCP server make no network connections.
+- **Fully offline:** SQLite is bundled, and PDFs are made with an embedded [Typst](https://typst.app/) engine and fonts. kirja collects no telemetry and sends no ledger data anywhere. The only network requests are in the desktop app: the download of the language model, if you start it, and a daily check for a newer version. The check reads the latest version number from `https://kirjanpito.work/version.json`, sends only the app version, never downloads or installs anything, and can be turned off in the About dialog. The CLI and the MCP server make no network connections.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate structure, database schema, triggers and import pipelines.
 
@@ -345,10 +356,12 @@ kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](C
 │   ├── kirja-storage/        # Single-file .kirja SQLite vault, immutability triggers, SHA-256 receipts
 │   ├── kirja-import/         # Tappio .tlk (Windows-1252), ISO 20022 CAMT.053 XML and configurable CSV parsers
 │   ├── kirja-reports/        # Päiväkirja, Pääkirja, Tuloslaskelma, Tase, ALV-laskelma + Typst PDF
+│   ├── kirja-suggest/        # Account suggestions from a language model on the user's own computer
 │   ├── kirja-mcp/            # Local stdio Model Context Protocol (MCP) server for AI assistants
 │   └── kirja-cli/            # `kirja` CLI (run `kirja --help` for all subcommands)
 ├── src-tauri/                # Tauri v2 desktop application and keyboard-first UI (also `kirja-desktop mcp`)
 ├── mobile/                   # Phone app (Android, iOS) that photographs receipts into .kuitti packages
+├── model-helper/             # Program that runs the language model in its own process (llama.cpp), outside the workspace
 ├── plugin/                   # Claude plugin: MCP configuration + book-receipts and vat-review skills
 ├── docs/                     # Code signing policy, release signing guide and screenshots
 └── scripts/release.sh        # Version bump and changelog promotion

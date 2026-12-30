@@ -326,6 +326,8 @@ struct CommandSig {
 }
 
 const LIB_RS: &str = include_str!("lib.rs");
+/// Commands outside lib.rs, named by their module in `generate_handler![...]`.
+const LOCAL_MODEL_RS: &str = include_str!("local_model.rs");
 
 fn snake_to_camel(s: &str) -> String {
     let mut out = String::new();
@@ -366,10 +368,11 @@ fn split_top_level(src: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Signatures of every `#[tauri::command]` in lib.rs, by command name.
+/// Signatures of every `#[tauri::command]`, by command name.
 fn command_signatures() -> std::collections::BTreeMap<String, CommandSig> {
     let mut sigs = std::collections::BTreeMap::new();
-    for chunk in LIB_RS.split("#[tauri::command]").skip(1) {
+    let commands = |source: &'static str| source.split("#[tauri::command]").skip(1);
+    for chunk in commands(LIB_RS).chain(commands(LOCAL_MODEL_RS)) {
         let fn_at = chunk.find("fn ").expect("command without fn");
         let after_fn = &chunk[fn_at + 3..];
         let name_end = after_fn.find(['<', '(']).unwrap();
@@ -426,7 +429,7 @@ fn handler_command_names() -> Vec<String> {
     let end = start + LIB_RS[start..].find(']').unwrap();
     split_top_level(&LIB_RS[start..end])
         .into_iter()
-        .map(str::to_string)
+        .map(|path| path.rsplit("::").next().unwrap_or(path).to_string())
         .collect()
 }
 
@@ -4035,4 +4038,172 @@ fn a_new_suggestion_does_not_make_a_camt_preview_old() {
         camt_booking(&h, &request, &shown, &shown["events"]),
     );
     assert_eq!(res["vouchers_committed"], 1);
+}
+
+/// A helper program that starts, and then gives `answers` one at a time.
+#[cfg(unix)]
+fn local_model(dir: &Path, answers: &[Value]) -> std::sync::Arc<super::local_model::LocalModel> {
+    use kirja_suggest::download::ModelFile;
+    use std::os::unix::fs::PermissionsExt;
+    let says: String = answers
+        .iter()
+        .map(|a| format!("read -r line; echo '{a}'\n"))
+        .collect();
+    let helper = dir.join("helper.sh");
+    std::fs::write(
+        &helper,
+        format!("#!/bin/sh\nread -r line; echo '\"Ready\"'\n{says}read -r line\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = |name| ModelFile {
+        name,
+        url: "http://127.0.0.1:9/none",
+        bytes: 5,
+        sha256: "",
+    };
+    std::sync::Arc::new(super::local_model::LocalModel::for_test(
+        dir.join("models"),
+        helper,
+        [file("model"), file("photos")],
+    ))
+}
+
+#[cfg(unix)]
+fn install(dir: &Path, name: &str) {
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(dir.join("models").join(name), "12345").unwrap();
+}
+
+#[test]
+fn the_model_is_not_offered_without_its_helper() {
+    let h = Harness::new();
+    let status = h.ok("get_model_status", json!({}));
+    assert_eq!(status["is_available"], false);
+    let error = h.err("download_model", json!({ "photos": false }));
+    assert!(error.contains("apuohjelma"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_model_suggests_only_accounts_it_is_sure_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let choice = |account: &str, confidence: u16| json!({ "Choice": { "choice": account, "confidence": confidence } });
+    let answers = [
+        choice("7800", 960),
+        choice("7800", 899),
+        json!({ "Error": "x" }),
+    ];
+    let h = Harness::with_state(AppState {
+        local_model: local_model(dir.path(), &answers),
+        ..Default::default()
+    });
+    h.create_ledger(&dir.path().join("a.kirja"));
+    let ask = |text: &str| json!({ "text": text, "entryDate": "2026-02-12" });
+    let suggest = |text: &str| h.ok("suggest_purchase_account", ask(text));
+
+    let status = h.ok("get_model_status", json!({}));
+    assert_eq!(status["is_available"], true);
+    assert_eq!(status["is_installed"], false);
+    assert_eq!(status["model_bytes"], 5);
+    let error = h.err("suggest_purchase_account", ask("VR"));
+    assert!(error.contains("ei ole ladattu"), "{error}");
+
+    install(dir.path(), "model");
+    let status = h.ok("get_model_status", json!({}));
+    assert_eq!(status["is_installed"], true);
+    assert_eq!(status["reads_photos"], false);
+    // It names no seller, so the model isn't asked.
+    assert_eq!(suggest("Korttiosto"), Value::Null);
+    assert_eq!(
+        suggest("VR — Junalippu"),
+        json!({ "account_code": "7800", "vat_rate": "13.5", "vat_code": "OSTO135", "vat_account": "1763" })
+    );
+    assert_eq!(suggest("Jokin"), Value::Null);
+    h.err("suggest_purchase_account", ask("Virhe"));
+    let mut other = ask("VR");
+    other["ledgerPath"] = json!("/muu.kirja");
+    let error = h.err("suggest_purchase_account", other);
+    assert!(error.contains("Kirjanpito vaihtui"), "{error}");
+
+    h.ok("delete_model", json!({}));
+    assert_eq!(h.ok("get_model_status", json!({}))["is_installed"], false);
+    assert!(!dir.path().join("models/model").exists());
+    assert_eq!(voucher_count(&h), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_model_reads_a_receipt_and_earlier_vouchers_come_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = [
+        json!({ "Text": "VR — Junalippu" }),
+        json!({ "Choice": { "choice": "7800", "confidence": 990 } }),
+        json!({ "Text": "Kahvila — Lounas" }),
+        json!({ "Text": "12,50" }),
+    ];
+    let h = Harness::with_state(AppState {
+        local_model: local_model(dir.path(), &answers),
+        ..Default::default()
+    });
+    let fy = h.create_ledger(&dir.path().join("a.kirja"));
+    install(dir.path(), "model");
+
+    let captured_at = chrono::DateTime::parse_from_rfc3339("2026-03-01T12:00:00+02:00").unwrap();
+    let jpeg = b"\xff\xd8\xff\xe0kuva".to_vec();
+    let capture = kirja_capture::Capture {
+        id: uuid::Uuid::new_v4(),
+        captured_at,
+        date: None,
+        amount: Some("113.50".parse().unwrap()),
+        description: None,
+        note: None,
+        trip: None,
+        receipts: vec![kirja_capture::CapturedReceipt::new("kuitti.jpg", jpeg).unwrap()],
+    };
+    let path = dir.path().join("a.kuitti");
+    std::fs::write(&path, capture.encode().unwrap()).unwrap();
+    h.approve_read(&path);
+    h.ok("import_captures", json!({ "paths": [path] }));
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    let id = snap["staged_vouchers"][0]["draft"]["id"].clone();
+    let ask = |description: &str| json!({ "draftId": id, "description": description });
+
+    let error = h.err("suggest_receipt_lines", ask("Kuitti puhelimesta"));
+    assert!(error.contains("kuvien luku"), "{error}");
+    install(dir.path(), "photos");
+    let res = h.ok("suggest_receipt_lines", ask("Kuitti puhelimesta"));
+    assert_eq!(res["description"], "VR — Junalippu");
+    assert_eq!(res["chosen_account"], "7800");
+    let amounts: Vec<_> = (res["lines"].as_array().unwrap().iter())
+        .map(|l| {
+            (
+                l["account_code"].as_str().unwrap(),
+                l["amount"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        amounts,
+        [("7800", "100.00"), ("1763", "13.50"), ("", "113.50")]
+    );
+
+    h.ok(
+        "commit_voucher",
+        json!({ "draft": draft(&fy, "2026-01-11", "Kahvila", "3.00"), "receiptPaths": [] }),
+    );
+    let res = h.ok("suggest_receipt_lines", ask(""));
+    assert_eq!(res["description"], "Kahvila — Lounas");
+    assert_eq!(res["chosen_account"], Value::Null);
+    assert_eq!(res["lines"][0]["account_code"], "4000");
+    assert_eq!(res["lines"][1]["account_code"], "1910");
+    // Nothing readable in the photo
+    let res = h.ok("suggest_receipt_lines", ask(""));
+    assert_eq!(
+        res,
+        json!({ "description": null, "lines": [], "chosen_account": null })
+    );
+    // The draft is as it was.
+    let snap = h.ok("get_ledger_snapshot", json!({}));
+    assert_eq!(snap["staged_vouchers"][0]["draft"]["lines"], json!([]));
 }

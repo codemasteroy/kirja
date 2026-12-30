@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use std::str::FromStr;
 
@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+mod local_model;
 mod update_check;
 
 const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
@@ -66,6 +67,7 @@ pub struct AppState {
     pub pending_open_requests: Mutex<VecDeque<OsOpenRequest>>,
     /// Where `check_for_update` reads the latest version. Tests point it at a local server.
     pub update_url: String,
+    pub local_model: Arc<local_model::LocalModel>,
 }
 
 /// Tells the UI that `pending_open_requests` was updated while the app was already running.
@@ -4085,6 +4087,7 @@ impl Default for AppState {
             approved_write_paths: Mutex::new(HashSet::new()),
             pending_open_requests: Mutex::new(VecDeque::new()),
             update_url: update_check::UPDATE_URL.to_string(),
+            local_model: Arc::default(),
         }
     }
 }
@@ -4102,6 +4105,12 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         list_countries,
         check_for_update,
         open_download_page,
+        local_model::get_model_status,
+        local_model::download_model,
+        local_model::cancel_model_download,
+        local_model::delete_model,
+        local_model::suggest_purchase_account,
+        local_model::suggest_receipt_lines,
         set_window_theme,
         create_ledger,
         open_ledger,

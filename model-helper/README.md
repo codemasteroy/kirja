@@ -1,0 +1,46 @@
+# `kirja-model`
+
+Runs the language model that suggests accounts, for the desktop app. The app starts it as a separate
+process and they exchange JSON lines on stdin and stdout, see
+[`protocol.rs`](../crates/kirja-suggest/src/protocol.rs). When it ends, its memory is free. It ends by
+itself after three minutes without questions.
+
+It is not part of the main workspace, because:
+
+- the engine, [llama.cpp](https://github.com/ggml-org/llama.cpp), is C++. The program itself is Rust and
+  uses the bindings of [`llama-cpp-2`](https://crates.io/crates/llama-cpp-2). Building them needs CMake,
+  a C++ compiler and Clang, which nobody needs for the rest of kirja
+- it is built for processors with AVX2, and the app for older ones too. The app checks the processor first.
+
+## Building
+
+```bash
+sudo apt install cmake clang        # Ubuntu
+./scripts/build-model-helper.sh     # from the root of the repository
+```
+
+The script copies the program next to the desktop app in `target/debug` and `target/release`, where the
+app looks for it. Without it the app works as usual and does not show the feature. Released versions of
+kirja don't include it yet, and CI does not build it.
+
+## Measuring with a ledger
+
+The trials so far were made with invented purchases. To see how well it works for a real ledger, run
+this on your own computer. It opens the ledger only for reading and prints only totals:
+
+```bash
+cargo run --release -p kirja-suggest --example evaluate -- \
+    yritys.kirja target/release/kirja-model \
+    ~/.local/share/fi.kirja.desktop/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf
+```
+
+With `--details` it also shows each purchase. Don't share that output.
+
+| Measured on a Ryzen AI 5 PRO 340, 4 threads | |
+|---|---|
+| Right, of the 38 invented purchases with one clear account | 33 |
+| Shown (confidence at least 90 %), of 42 | 22, of which 21 right |
+| Time for one purchase | 0.6 s, and 11 s for the first |
+| Peak memory | 2.8 GB |
+| Time for one photo | about 12 s |
+| Peak memory with photos | 3.5 GB, of which 1 GB can't be given back when memory runs out |

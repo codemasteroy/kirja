@@ -1,0 +1,23 @@
+[package]
+name = "kirja-model"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Runs the language model for kirja in its own process"
+
+[dependencies]
+kirja-suggest = { path = "../crates/kirja-suggest", default-features = false }
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# The Rust bindings of llama.cpp. Without OpenMP, which would be one more library to ship.
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["mtmd"] }
+serde = "1.0"
+serde_json = "1.0"
+
+# Not part of the main workspace: llama.cpp is C++ and needs CMake and Clang, and this program is
+# built for newer processors than the app itself. See README.md.
+[workspace]
+
+[profile.release]
+lto = "thin"

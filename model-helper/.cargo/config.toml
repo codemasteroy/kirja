@@ -1,0 +1,8 @@
+# Several times faster than the oldest x86-64. The app checks the processor before starting this.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-feature=+avx2,+fma,+f16c,+bmi2"]
+
+# Otherwise llama.cpp also keeps the weights in another order: over 1 GB more memory for a little
+# more speed.
+[env]
+GGML_CPU_REPACK = "OFF"
