@@ -4,7 +4,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -13,6 +14,9 @@ const SPARE_BYTES: u64 = 1_000_000_000;
 /// One request may take this long. After that the download goes on with a new one, so a connection
 /// that has died doesn't stop it for good.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// The connection has died if nothing comes in this time.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(90);
+const PART_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModelFile {
@@ -92,7 +96,7 @@ impl ModelFile {
             .map_err(write_error)?;
         let mut hash = Sha256::new();
         let mut done = 0;
-        let mut buffer = vec![0; 256 * 1024];
+        let mut buffer = vec![0; PART_BYTES];
         if file.metadata().map_err(write_error)?.len() <= self.bytes {
             loop {
                 let read = file.read(&mut buffer).map_err(write_error)?;
@@ -119,27 +123,34 @@ impl ModelFile {
 
         while done < self.bytes {
             let before = done;
-            let mut body = self.request(done)?;
-            if !body.is_rest {
-                restart(&mut file)?;
-                hash = Sha256::new();
-                done = 0;
-            }
+            let received = self.receive(done);
+            let mut last_received = Instant::now();
             let problem = loop {
                 check_cancel(cancel)?;
-                match body.reader.read(&mut buffer) {
-                    Ok(0) => break "yhteys katkesi".to_string(),
-                    Ok(read) => {
-                        done += read as u64;
+                match received.recv_timeout(Duration::from_millis(200)) {
+                    Ok(Received::Start { is_rest: true }) => {}
+                    Ok(Received::Start { is_rest: false }) => {
+                        restart(&mut file)?;
+                        hash = Sha256::new();
+                        done = 0;
+                    }
+                    Ok(Received::Part(part)) => {
+                        done += part.len() as u64;
                         if done > self.bytes {
                             break "palvelin lähetti väärän tiedoston".into();
                         }
-                        hash.update(&buffer[..read]);
-                        file.write_all(&buffer[..read]).map_err(write_error)?;
+                        hash.update(&part);
+                        file.write_all(&part).map_err(write_error)?;
                         progress.store(done, Relaxed);
                     }
-                    Err(e) => break e.to_string(),
+                    Ok(Received::Refused(error)) => return Err(error),
+                    Ok(Received::Broken(error)) => break error,
+                    Err(RecvTimeoutError::Timeout) if last_received.elapsed() < SILENCE_TIMEOUT => {
+                        continue;
+                    }
+                    Err(_) => break "yhteys katkesi".to_string(),
                 }
+                last_received = Instant::now();
             };
             if done > self.bytes || (done < self.bytes && done <= before) {
                 return Err(download_error(problem));
@@ -155,6 +166,30 @@ impl ModelFile {
         file.sync_all().map_err(write_error)?;
         drop(file);
         fs::rename(&path, self.path(dir)).map_err(write_error)
+    }
+
+    /// The file from byte `from`, received in another thread: a connection that has died can't be
+    /// cancelled. The thread ends when the receiver is dropped or the connection times out.
+    fn receive(&self, from: u64) -> Receiver<Received> {
+        let (sender, receiver) = sync_channel(4);
+        let file = *self;
+        std::thread::spawn(move || {
+            let mut body = match file.request(from) {
+                Ok(body) => body,
+                Err(error) => return sender.send(Received::Refused(error)),
+            };
+            let is_rest = body.is_rest;
+            sender.send(Received::Start { is_rest })?;
+            let mut buffer = vec![0; PART_BYTES];
+            loop {
+                match body.reader.read(&mut buffer) {
+                    Ok(0) => return sender.send(Received::Broken("yhteys katkesi".into())),
+                    Ok(read) => sender.send(Received::Part(buffer[..read].to_vec()))?,
+                    Err(e) => return sender.send(Received::Broken(e.to_string())),
+                }
+            }
+        });
+        receiver
     }
 
     /// Ask for the file from byte `from`.
@@ -203,6 +238,18 @@ impl ModelFile {
             is_rest,
         })
     }
+}
+
+enum Received {
+    /// Whether it continues from the byte that was asked for, and not from the beginning.
+    Start {
+        is_rest: bool,
+    },
+    Part(Vec<u8>),
+    /// The server didn't give the file.
+    Refused(String),
+    /// The connection ended, maybe because all was received.
+    Broken(String),
 }
 
 struct Body {
@@ -362,6 +409,24 @@ mod tests {
         assert!(download(&file, dir.path())
             .unwrap_err()
             .contains("tallessa"));
+    }
+
+    #[test]
+    fn a_silent_server_does_not_hold_up_cancelling() {
+        let dir = tempfile::tempdir().unwrap();
+        // Accepts the connection and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m", listener.local_addr().unwrap());
+        let file = file(url, sha(CONTENT));
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        std::thread::scope(|s| {
+            let download = s.spawn(|| file.download(dir.path(), &AtomicU64::new(0), &cancel));
+            let _connection = listener.accept().unwrap();
+            cancel.store(true, Relaxed);
+            assert_eq!(download.join().unwrap(), Err(CANCELLED.into()));
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

@@ -3035,7 +3035,10 @@ function csvRowsForModel() {
     return (
       tr.dataset.direction === "DBIT" &&
       !tr.customLines && !tr.editorRow && !tr.linesPending &&
-      !tr.matchedPayroll && !tr.matchedInvoice && !tr.event.match_note &&
+      // Not a payment of an invoice whose cost is already booked, see `is_account_unknown` in Rust
+      tr.event.is_account_unknown &&
+      // VAT that the user typed is kept
+      !csvFieldIsChanged(tr, ".csv-ev-vat") && !csvFieldIsChanged(tr, ".csv-ev-vat-acct") &&
       (!target || target === UNCLASSIFIED_ACCOUNT)
     );
   });
@@ -3060,17 +3063,27 @@ $("btn-csv-suggest").addEventListener("click", async () => {
   let found = 0;
   modelSuggesting = true;
   stopModelSuggestions = false;
+  button.classList.add("model-thinking");
+  const state = (tr) => JSON.stringify([...tr.querySelectorAll("input")].map((el) => el.value));
+  const canFill = (tr) => tr.isConnected && csvRowsForModel().includes(tr);
   try {
     for (const [i, tr] of rows.entries()) {
       button.textContent = `Keskeytä (${i + 1}/${rows.length})`;
       if (stopModelSuggestions || statementBooking) break;
       // Removed or edited meanwhile, or another statement was opened
-      if (!tr.isConnected || !csvRowsForModel().includes(tr)) continue;
+      if (!canFill(tr)) continue;
+      const asked = state(tr);
       const entryDate = parseFiDateToIso(tr.querySelector(".csv-ev-date").value);
       const text = tr.querySelector(".csv-ev-desc").value.trim();
       if (!entryDate || !text) continue;
-      const account = await invoke("suggest_purchase_account", { ledgerPath, text, entryDate });
-      if (!account || statementBooking || !tr.isConnected || !csvRowsForModel().includes(tr)) continue;
+      tr.classList.add("model-working");
+      let account;
+      try {
+        account = await invoke("suggest_purchase_account", { ledgerPath, text, entryDate });
+      } finally {
+        tr.classList.remove("model-working");
+      }
+      if (!account || statementBooking || !canFill(tr) || state(tr) !== asked) continue;
       if (snapshot.file_path !== ledgerPath) break;
       applyModelAccount(tr, account);
       found += 1;
@@ -3084,6 +3097,7 @@ $("btn-csv-suggest").addEventListener("click", async () => {
     showToast(String(err), true);
   } finally {
     modelSuggesting = false;
+    button.classList.remove("model-thinking");
     button.textContent = "Ehdota puuttuvat tilit";
     const hadFocus = document.activeElement === button;
     updateCsvSuggestButton();
@@ -3105,6 +3119,8 @@ function applyModelAccount(tr, account) {
     // What an edit is compared with, see csvFollowsHistory
     field.defaultValue = value;
   }
+  const source = tr.querySelector(".csv-ev-source");
+  source.defaultValue = source.value;
   if (!tr.isFromModel) {
     tr.isFromModel = true;
     const pill = document.createElement("span");
@@ -3127,15 +3143,20 @@ $("btn-draft-suggest").addEventListener("click", async () => {
   const form = currentEntryForm();
   const rowsBefore = entryRowsState();
   const description = $("v-desc").value;
+  const date = $("v-date").value;
+  const entryDate = parseFiDateToIso(date);
+  if (!entryDate) return showToast("Tarkista päivämäärä ensin.", true);
   button.setAttribute("aria-busy", "true");
-  button.textContent = "Ehdotetaan…";
+  button.textContent = "Malli miettii…";
+  button.classList.add("model-thinking");
+  $("v-lines-body").classList.add("model-working");
   try {
     const res = await invoke("suggest_receipt_lines", {
-      ledgerPath: form.ledgerPath, draftId: editingDraftId, description,
+      ledgerPath: form.ledgerPath, draftId: editingDraftId, description, entryDate,
     });
     const now = currentEntryForm();
     if (now.id !== form.id || now.ledgerPath !== form.ledgerPath || !editingDraftId) return;
-    if (entryRowsState() !== rowsBefore || $("v-desc").value !== description) {
+    if (entryRowsState() !== rowsBefore || $("v-desc").value !== description || $("v-date").value !== date) {
       return showToast("Muokkasit luonnosta sillä välin, joten ehdotusta ei käytetty.", true);
     }
     if (res.description) $("v-desc").value = res.description;
@@ -3154,6 +3175,8 @@ $("btn-draft-suggest").addEventListener("click", async () => {
     showToast(String(err), true);
   } finally {
     button.removeAttribute("aria-busy");
+    button.classList.remove("model-thinking");
+    $("v-lines-body").classList.remove("model-working");
     button.textContent = "Ehdota tiliöintiä";
   }
 });

@@ -1,6 +1,8 @@
 [package]
 name = "kirja-suggest"
-version.workspace = true
+# Not the version of the workspace: model-helper/Cargo.lock has this crate, and a release bump doesn't
+# update that file.
+version = "0.0.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

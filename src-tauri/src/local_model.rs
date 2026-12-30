@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use chrono::NaiveDate;
-use kirja_capture::{purchase_lines, LineSuggester, SuggestedLine, DEFAULT_DESCRIPTION};
+use kirja_capture::{purchase_lines, LineSuggester, SuggestedLine};
 use kirja_core::{names_party, Account, ReceiptMimeType, VatCode};
 use kirja_storage::LedgerStore;
 use kirja_suggest::download::{ModelFile, MODEL, PHOTO_MODEL};
@@ -219,13 +219,16 @@ async fn blocking<T: Send + 'static>(
 
 /// What the model is asked with, read from the ledger.
 struct Books {
+    is_vat_registered: bool,
     accounts: Vec<Account>,
     vat_codes: Vec<VatCode>,
 }
 
 impl Books {
     fn read(store: &LedgerStore) -> Result<Self, String> {
+        let organization = store.organization().map_err(|e| e.to_string())?;
         Ok(Self {
+            is_vat_registered: organization.vat_registered,
             accounts: store.list_accounts().map_err(|e| e.to_string())?,
             vat_codes: store.list_vat_codes().map_err(|e| e.to_string())?,
         })
@@ -251,7 +254,14 @@ impl Books {
             return Ok(None);
         }
         let account = self.accounts.iter().find(|a| a.code == code);
-        Ok(account.and_then(|a| Some((a, purchase_vat(a, &self.vat_codes, date)?))))
+        Ok(account.and_then(|a| {
+            let vat = if self.is_vat_registered {
+                purchase_vat(a, &self.vat_codes, date)?
+            } else {
+                PurchaseVat::None
+            };
+            Some((a, vat))
+        }))
     }
 }
 
@@ -305,8 +315,8 @@ pub struct ReceiptSuggestion {
     chosen_account: Option<String>,
 }
 
-/// The lines of a phone receipt that has none. `description` is what the form has now. If it names
-/// no seller, the model reads the photo first.
+/// The lines of a phone receipt that has none. `description` and `entry_date` are what the form has
+/// now. If the description names no seller, the model reads the photo first.
 #[tauri::command]
 pub async fn suggest_receipt_lines<R: Runtime>(
     app: AppHandle<R>,
@@ -314,16 +324,19 @@ pub async fn suggest_receipt_lines<R: Runtime>(
     ledger_path: String,
     draft_id: String,
     description: String,
+    entry_date: NaiveDate,
 ) -> Result<ReceiptSuggestion, String> {
     let local = Arc::clone(&state.local_model);
     let dir = local.dir(&app)?;
     let store = open_confirmed(&state, &ledger_path, "Tiliöintiä ei ehdotettu")?;
-    let draft = store
+    let mut draft = store
         .get_staged_voucher(&draft_id)
         .map_err(|e| e.to_string())?;
     if !LineSuggester::is_for(&draft) {
         return Err("Luonnos ei ole puhelimesta tuotu kuitti ilman tiliöintejä.".into());
     }
+    // It decides the VAT rate.
+    draft.entry_date = entry_date;
     let fy = store
         .get_fiscal_year(&draft.fiscal_year_id)
         .map_err(|e| e.to_string())?;
@@ -332,7 +345,7 @@ pub async fn suggest_receipt_lines<R: Runtime>(
         .map_err(|e| e.to_string())?;
     let books = Books::read(&store)?;
     let description = description.trim().to_string();
-    let photo = if description.is_empty() || description == DEFAULT_DESCRIPTION {
+    let photo = if !names_party(&description) {
         if !local.files()[1].is_installed(&dir) {
             return Err("Kirjoita selitteeseen myyjä, tai lataa myös kuvien luku (F8).".into());
         }

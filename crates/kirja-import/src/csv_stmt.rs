@@ -236,6 +236,10 @@ pub struct CsvStagingEvent {
     /// The earlier voucher that the contra account and VAT were taken from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_voucher: Option<HistoryVoucher>,
+    /// Nothing is known about the account: not from an invoice, payroll, rule or earlier voucher. The
+    /// row doesn't seem to pay an earlier invoice either, whose cost is already booked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_account_unknown: bool,
     /// Why the row can't be booked as it is, if it can't.
     #[serde(default)]
     pub blocked: Option<String>,
@@ -390,6 +394,7 @@ impl CsvImportDefaults {
             match_note: None,
             possible_duplicate: None,
             history_voucher: None,
+            is_account_unknown: false,
             blocked: None,
             is_account_from_rule,
             is_archive_reference: tx.is_archive_reference,
@@ -704,10 +709,10 @@ pub fn suggest_accounts_from_history(
         // If the latest voucher of the seller isn't paid from the bank, this row may be its payment.
         // An earlier purchase is then a wrong model, but an earlier payment of the same liability
         // is a good one.
-        let may_pay_invoice = |v: &Voucher| {
+        let may_pay_invoice = |v: Option<&Voucher>| {
             all.latest_of_party(&ev.statement_text).is_some_and(|last| {
                 let on = |account: &str| last.lines.iter().any(|l| l.account_code == account);
-                let pays_it = SimplePosting::of(v, side).is_some_and(|p| {
+                let pays_it = v.and_then(|v| SimplePosting::of(v, side)).is_some_and(|p| {
                     last.lines
                         .iter()
                         .any(|l| l.side == side && l.account_code == p.contra.account_code)
@@ -717,17 +722,19 @@ pub fn suggest_accounts_from_history(
         };
         let earlier = history
             .find(&ev.statement_text)
-            .filter(|_| !ev.is_text_only_type)
-            .filter(|v| !may_pay_invoice(v));
-        if let Some(v) = earlier {
+            .filter(|_| !ev.is_text_only_type);
+        let may_pay_invoice = may_pay_invoice(earlier);
+        if let Some(v) = earlier.filter(|_| !may_pay_invoice) {
             ev.book_like(v, side, vat_codes);
         }
+        let contra = match ev.direction {
+            CamtDirection::Crdt => ev.source_account.trim(),
+            CamtDirection::Dbit => ev.target_account.trim(),
+        };
+        let is_open = contra.is_empty() || contra == UNCLASSIFIED_ACCOUNT;
+        ev.is_account_unknown = is_open && !ev.is_text_only_type && !may_pay_invoice;
         if ev.possible_duplicate.is_none() {
-            let contra = match ev.direction {
-                CamtDirection::Crdt => ev.source_account.trim(),
-                CamtDirection::Dbit => ev.target_account.trim(),
-            };
-            if contra.is_empty() || contra == UNCLASSIFIED_ACCOUNT {
+            if is_open {
                 found.open += 1;
             } else if ev.history_voucher.is_some() {
                 found.suggested += 1;

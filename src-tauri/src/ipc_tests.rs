@@ -3978,7 +3978,12 @@ fn bank_rows_get_the_account_and_vat_of_an_earlier_voucher() {
             "target_account"
         };
         assert_eq!(events[i][contra], "2990");
+        // The model is not asked about what may pay an invoice, as its cost is already booked.
+        let may_pay_invoice = [2, 6].contains(&i);
+        let is_unknown = events[i]["is_account_unknown"] == json!(true);
+        assert_eq!(is_unknown, !may_pay_invoice, "{}", events[i]);
     }
+    assert!(events[0]["is_account_unknown"].is_null());
     assert_eq!(preview["history_suggestion_count"], 2);
     assert_eq!(preview["open_account_count"], 5);
 
@@ -4092,13 +4097,15 @@ fn the_model_suggests_only_accounts_it_is_sure_about() {
     let answers = [
         choice("7800", 960),
         choice("7800", 899),
+        choice("7800", 960),
         json!({ "Error": "x" }),
     ];
     let h = Harness::with_state(AppState {
         local_model: local_model(dir.path(), &answers),
         ..Default::default()
     });
-    h.create_ledger(&dir.path().join("a.kirja"));
+    let ledger = dir.path().join("a.kirja");
+    h.create_ledger(&ledger);
     let ask = |text: &str| json!({ "text": text, "entryDate": "2026-02-12" });
     let suggest = |text: &str| h.ok("suggest_purchase_account", ask(text));
 
@@ -4120,6 +4127,16 @@ fn the_model_suggests_only_accounts_it_is_sure_about() {
         json!({ "account_code": "7800", "vat_rate": "13.5", "vat_code": "OSTO135", "vat_account": "1763" })
     );
     assert_eq!(suggest("Jokin"), Value::Null);
+    // Outside VAT nothing is deducted.
+    kirja_storage::LedgerStore::open(&ledger)
+        .unwrap()
+        .connection()
+        .execute("UPDATE organization SET vat_registered = 0", [])
+        .unwrap();
+    assert_eq!(
+        suggest("VR"),
+        json!({ "account_code": "7800", "vat_rate": "0", "vat_code": null, "vat_account": null })
+    );
     h.err("suggest_purchase_account", ask("Virhe"));
     let mut other = ask("VR");
     other["ledgerPath"] = json!("/muu.kirja");
@@ -4167,12 +4184,12 @@ fn the_model_reads_a_receipt_and_earlier_vouchers_come_first() {
     h.ok("import_captures", json!({ "paths": [path] }));
     let snap = h.ok("get_ledger_snapshot", json!({}));
     let id = snap["staged_vouchers"][0]["draft"]["id"].clone();
-    let ask = |description: &str| json!({ "draftId": id, "description": description });
+    let ask = |description: &str| json!({ "draftId": id, "description": description, "entryDate": "2026-03-01" });
 
     let error = h.err("suggest_receipt_lines", ask("Kuitti puhelimesta"));
     assert!(error.contains("kuvien luku"), "{error}");
     install(dir.path(), "photos");
-    let res = h.ok("suggest_receipt_lines", ask("Kuitti puhelimesta"));
+    let res = h.ok("suggest_receipt_lines", ask("Kuitti"));
     assert_eq!(res["description"], "VR — Junalippu");
     assert_eq!(res["chosen_account"], "7800");
     let amounts: Vec<_> = (res["lines"].as_array().unwrap().iter())

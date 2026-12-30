@@ -34,10 +34,22 @@ fn total_memory() -> u64 {
 /// The free space of the disk that `dir` is on, or `None` if it can't be told.
 pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     // The folder may not exist yet.
-    let dir = dir.ancestors().find_map(|d| d.canonicalize().ok())?;
+    let dir = dir.ancestors().find(|d| d.exists())?;
+    // On Windows it would give `\\?\C:\`, which doesn't start with the mount point `C:\`.
+    #[cfg(not(windows))]
+    let dir = dir.canonicalize().ok()?;
     sysinfo::Disks::new_with_refreshed_list()
         .iter()
         .filter(|d| dir.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().components().count())
         .map(|d| d.available_space())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_free_space_of_a_new_folder_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::free_disk_bytes(&dir.path().join("a/b")).is_some());
+    }
 }

@@ -45,7 +45,7 @@ pub const MAX_PACKAGE_BYTES: usize = PREFIX_BYTES + MAX_HEADER_BYTES + MAX_TOTAL
 
 /// `StagedVoucher::source` of drafts created from packages.
 pub const DRAFT_SOURCE: &str = "mobile";
-pub const DEFAULT_DESCRIPTION: &str = "Kuitti puhelimesta";
+const DEFAULT_DESCRIPTION: &str = "Kuitti puhelimesta";
 const TOTAL_PREFIX: &str = "Kuitin summa: ";
 const TOTAL_SUFFIX: &str = " €";
 const TOTAL_MISSING: &str = "Kuitin summa puuttuu";
