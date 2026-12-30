@@ -1489,6 +1489,10 @@ mod tests {
         ];
         assert_eq!(list(expected.len()), expected);
 
+        // A code that is only the letter is not a number without it.
+        add("H", None, true);
+        assert_eq!(list(expected.len()), expected);
+
         // A loop of parents in a corrupted file does not hang.
         store
             .connection()

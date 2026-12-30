@@ -203,6 +203,7 @@ test("a heading in Tilikartta can be edited with the mouse and the keyboard", as
   // It has accounts under it.
   await expect(page.locator("#acc-heading")).toBeDisabled();
   await expect(page.locator("#acc-group-note")).toBeVisible();
+  await expect(page.locator("#acc-heading")).toHaveAccessibleDescription(/Siirrä tilit ensin/);
   await page.locator("#acc-name").fill("MYYNTI");
   await page.locator("#acc-active").uncheck();
   await page.locator("#acc-submit").click();
@@ -254,6 +255,7 @@ test("a heading in Tilikartta can be edited with the mouse and the keyboard", as
   await page.locator("#account-filter").fill("");
   await page.locator('[data-code="6800H"]').getByRole("button").press("Enter");
   await expect(page.locator("#acc-group-note")).toBeHidden();
+  await expect(page.locator("#acc-heading")).toHaveAccessibleDescription("");
   await page.locator("#acc-heading").uncheck();
   await page.locator("#acc-submit").click();
   await expect(dialog).toBeHidden();

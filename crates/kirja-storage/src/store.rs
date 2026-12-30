@@ -6065,7 +6065,11 @@ fn sort_chart_of_accounts(accounts: &mut [Account]) {
         .iter()
         .map(|a| {
             let code = a.code.as_str();
-            let number = a.is_heading.then(|| code.strip_suffix('H')).flatten();
+            let number = a
+                .is_heading
+                .then(|| code.strip_suffix('H'))
+                .flatten()
+                .filter(|n| !n.is_empty());
             (code, number.unwrap_or(code))
         })
         .collect();

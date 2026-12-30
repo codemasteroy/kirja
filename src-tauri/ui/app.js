@@ -4003,7 +4003,7 @@ function openAccountDialog(existing = null) {
   $("acc-active").checked = existing ? Boolean(existing.is_active) : true;
   syncAccountHeadingState();
 
-  const hasEntries = Boolean(existing) && snapshot.accounts_with_vouchers.includes(existing.code);
+  const hasEntries = Boolean(existing && snapshot.accounts_with_vouchers?.includes(existing.code));
   $("acc-reclassify-note").classList.toggle("hidden", !hasEntries);
   $("acc-type").disabled = hasEntries;
   $("acc-report-group").disabled = hasEntries;
@@ -4011,6 +4011,9 @@ function openAccountDialog(existing = null) {
   const hasGroup = Boolean(existing?.is_heading) && snapshot.accounts.some((a) => a.parent_code === existing.code);
   $("acc-heading").disabled = hasEntries || hasGroup;
   $("acc-group-note").classList.toggle("hidden", !hasGroup);
+  // A hidden note would be read too.
+  if (hasGroup) $("acc-heading").setAttribute("aria-describedby", "acc-group-note");
+  else $("acc-heading").removeAttribute("aria-describedby");
 
   $("account-dialog").showModal();
   if (existing) {
