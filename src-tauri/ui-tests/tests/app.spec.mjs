@@ -6056,12 +6056,14 @@ test.describe("language model", () => {
       });
       await page.locator("#btn-draft-suggest").click();
       const sentti = page.locator("#draft-sentti");
-      await expect(sentti).toBeVisible();
+      await expect(sentti).toBeFocused();
+      await expect(page.locator("#btn-draft-suggest")).toBeHidden();
       expect(await sentti.locator("img").evaluate((img) => img.decode().then(() => img.naturalWidth))).toBeGreaterThan(0);
       await page.locator("#v-lines-body .line-account").first().fill("4000");
       await page.evaluate(() => window.__answer());
       await expect(page.locator("#toast")).toContainText("ehdotusta ei käytetty");
       await expect(sentti).toBeHidden();
+      await expect(page.locator("#btn-draft-suggest")).toBeVisible();
       await expect(page.locator("#v-desc")).toHaveValue("Kuitti puhelimesta");
       await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("4000");
     });

@@ -3140,21 +3140,28 @@ function applyModelAccount(tr, account) {
   for (const [sel] of values) tr.querySelector(sel).dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+let draftSuggesting = false;
+
 function updateDraftSuggestButton() {
-  $("btn-draft-suggest").classList.toggle("hidden", !(editingDraftId && draftNeedsModel && modelIsReady()));
+  const isShown = editingDraftId && draftNeedsModel && modelIsReady() && !draftSuggesting;
+  $("btn-draft-suggest").classList.toggle("hidden", !isShown);
 }
 
 $("btn-draft-suggest").addEventListener("click", async () => {
   const button = $("btn-draft-suggest");
-  if (button.getAttribute("aria-busy") === "true") return;
+  if (draftSuggesting) return;
   const form = currentEntryForm();
   const rowsBefore = entryRowsState();
   const description = $("v-desc").value;
   const date = $("v-date").value;
   const entryDate = parseFiDateToIso(date);
   if (!entryDate) return showToast("Tarkista päivämäärä ensin.", true);
-  button.setAttribute("aria-busy", "true");
-  $("draft-sentti").classList.remove("hidden");
+  // Sentti takes the place of the button, and its focus, so that a screen reader tells it too.
+  const sentti = $("draft-sentti");
+  draftSuggesting = true;
+  sentti.classList.remove("hidden");
+  sentti.focus();
+  updateDraftSuggestButton();
   try {
     const res = await invoke("suggest_receipt_lines", {
       ledgerPath: form.ledgerPath, draftId: editingDraftId, description, entryDate,
@@ -3172,15 +3179,16 @@ $("btn-draft-suggest").addEventListener("click", async () => {
     }
     fillEntryLines(res.lines);
     draftNeedsModel = false;
-    updateDraftSuggestButton();
     const empty = [...$("v-lines-body").querySelectorAll(".line-account")].find((el) => !el.value);
     (empty || $("v-lines-body").querySelector(".line-account")).focus();
     showToast(res.chosen_account ? "Malli ehdotti tiliöintiä. Tarkista se." : "Tiliöinti ehdotettu aiemman tositteen perusteella. Tarkista se.");
   } catch (err) {
     showToast(String(err), true);
   } finally {
-    button.removeAttribute("aria-busy");
-    $("draft-sentti").classList.add("hidden");
+    draftSuggesting = false;
+    updateDraftSuggestButton();
+    if (document.activeElement === sentti) (button.classList.contains("hidden") ? $("v-desc") : button).focus();
+    sentti.classList.add("hidden");
   }
 });
 
