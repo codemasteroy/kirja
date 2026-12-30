@@ -170,6 +170,9 @@ pub enum DomainError {
     #[error("Tili '{0}' on otsikko, joten sillä ei voi olla ALV-koodia.")]
     HeadingAccountDefaultVat(String),
 
+    #[error("Otsikon '{0}' alla on tilejä, joten sitä ei voi muuttaa tavalliseksi tiliksi. Siirrä tilit ensin toisen otsikon alle.")]
+    HeadingWithAccounts(String),
+
     #[error("Raporttiryhmä '{report_group}' ei sovi tilityypille '{account_type}'.")]
     IncompatibleReportGroup {
         account_type: String,

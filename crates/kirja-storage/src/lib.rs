@@ -1423,6 +1423,33 @@ mod tests {
     }
 
     #[test]
+    fn a_heading_with_accounts_under_it_stays_a_heading() {
+        let (store, _) = test_ledger();
+        let mut heading = store.get_account("3000H").unwrap().unwrap();
+        heading.is_heading = false;
+        assert!(matches!(
+            store.update_account(&heading),
+            Err(StorageError::Domain(kirja_core::DomainError::HeadingWithAccounts(code))) if code == "3000H"
+        ));
+        assert!(store.get_account("3000H").unwrap().unwrap().is_heading);
+
+        // Once the accounts are moved it can become an account.
+        for mut account in store.list_accounts().unwrap() {
+            if account.parent_code.as_deref() == Some("3000H") {
+                account.parent_code = None;
+                store.update_account(&account).unwrap();
+            }
+        }
+        assert!(!store.update_account(&heading).unwrap().is_heading);
+        // An ordinary account with accounts under it, as from Tappio, can still be edited.
+        let mut child = store.get_account("3010").unwrap().unwrap();
+        child.parent_code = Some("3000H".into());
+        store.update_account(&child).unwrap();
+        heading.name = "Myynti".into();
+        store.update_account(&heading).unwrap();
+    }
+
+    #[test]
     fn headings_are_listed_by_their_group_and_not_by_their_code() {
         let (store, _) = test_ledger();
         let add = |code: &str, parent: Option<&str>, is_heading: bool| {

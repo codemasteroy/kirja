@@ -1215,7 +1215,7 @@
     <form method="dialog" id="account-form">
       <h2 id="acc-dialog-title">Lisää uusi tili</h2>
       <p id="acc-reclassify-note" class="muted hidden">
-        Tilillä on jo kirjattuja tositteita. Kirjanpitolain mukaan tilityyppiä, raporttiryhmää tai otsikkotilaa ei voi muuttaa, mutta nimeä, ylätiliä, oletus-ALV:ta ja aktiivisuutta voi päivittää.
+        Tilillä on jo kirjattuja tositteita jollakin tilikaudella. Kirjanpitolain mukaan tilityyppiä, raporttiryhmää tai otsikkotilaa ei voi muuttaa, mutta nimeä, ylätiliä, oletus-ALV:ta ja aktiivisuutta voi päivittää.
       </p>
       <div class="modal-grid-2" style="grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.5fr);">
         <label>
@@ -1264,6 +1264,7 @@
             <input type="checkbox" id="acc-active" checked />
             <span>Aktiivinen tili</span>
           </label>
+          <p id="acc-group-note" class="muted hidden" style="margin: 0;">Otsikon alla on tilejä, joten sitä ei voi muuttaa tavalliseksi tiliksi. Siirrä tilit ensin toisen otsikon alle.</p>
         </div>
       </div>
       <div class="form-footer">

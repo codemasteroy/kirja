@@ -1076,10 +1076,20 @@ impl LedgerStore {
     /// SQLite's `trg_accounts_referenced_no_reclassify` prevents changing `account_type`,
     /// `report_group`, or `is_heading` once the account is referenced by any committed voucher.
     pub fn update_account(&self, account: &Account) -> Result<Account, StorageError> {
-        if self.get_account(account.code.trim())?.is_none() {
+        let Some(existing) = self.get_account(account.code.trim())? else {
             return Err(DomainError::UnknownAccount(account.code.trim().into()).into());
-        }
+        };
         let normalized = validate_existing_account(account)?;
+        if existing.is_heading && !normalized.is_heading {
+            let has_accounts: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM accounts WHERE parent_code = ?1)",
+                params![normalized.code],
+                |row| row.get(0),
+            )?;
+            if has_accounts {
+                return Err(DomainError::HeadingWithAccounts(normalized.code).into());
+            }
+        }
         self.validate_account_references(&normalized)?;
 
         self.conn.execute(

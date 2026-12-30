@@ -716,6 +716,16 @@ fn cli_rental_template_and_account_add_update_workflow() {
         String::from_utf8_lossy(&upd_acc_out.stderr)
     );
 
+    // A heading with accounts under it stays a heading
+    let heading_out = kirja_bin()
+        .args(["account", "update", db.to_str().unwrap()])
+        .args(["--code", "3000H", "--heading", "false"])
+        .output()
+        .unwrap();
+    assert!(!heading_out.status.success());
+    let err = String::from_utf8_lossy(&heading_out.stderr);
+    assert!(err.contains("Otsikon '3000H' alla on tilejä"), "{err}");
+
     // 4. Record monthly rent income and expenses (maintenance + custom account)
     let rent_out = kirja_bin()
         .args([

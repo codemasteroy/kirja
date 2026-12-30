@@ -4010,6 +4010,7 @@ function openAccountDialog(existing = null) {
   // The accounts under a heading would be left without it.
   const hasGroup = Boolean(existing?.is_heading) && snapshot.accounts.some((a) => a.parent_code === existing.code);
   $("acc-heading").disabled = hasEntries || hasGroup;
+  $("acc-group-note").classList.toggle("hidden", !hasGroup);
 
   $("account-dialog").showModal();
   if (existing) {
