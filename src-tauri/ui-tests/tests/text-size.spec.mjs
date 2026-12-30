@@ -54,6 +54,8 @@ test.describe("with large text everything fits in", () => {
       expect(await page.evaluate(findProblems, [SCROLLERS, part]), smallest.join(" × ")).toEqual([]);
       for (const [width, height] of others) {
         await page.setViewportSize({ width, height });
+        // The page hears of the new size just before it draws the next frame.
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         expect(await page.evaluate(findProblems, [SCROLLERS, part]), `${width} × ${height}`).toEqual([]);
       }
     });
