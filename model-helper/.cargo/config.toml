@@ -12,6 +12,8 @@ rustflags = ["-C", "target-feature=+crt-static"]
 GGML_CPU_REPACK = "OFF"
 # The model runs on the processor everywhere, so that it works the same on all computers.
 GGML_METAL = "OFF"
+# The C++ part must use the same C runtime as the Rust part, see crt-static above. Only for Windows.
 LLAMA_STATIC_CRT = "1"
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
 # The oldest macOS that the app supports, see src-tauri/tauri.conf.json.
 MACOSX_DEPLOYMENT_TARGET = "11.0"
