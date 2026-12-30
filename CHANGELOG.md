@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.29.1] - 2026-12-31
 
 ### Changed
-- **Updated Libraries:** PDF receipts shown to AI assistants are drawn with `hayro` 0.10, which fixes errors in colour gradients and patterns. `sysinfo`, which reads the memory and free disk space of the computer for the local language model, is updated to 0.40, and `ureq`, which downloads the model, to 3.6.1.
+- **Updated Libraries:** PDF receipts shown to AI assistants are drawn with `hayro` 0.10, which fixes errors in colour gradients and patterns. `sysinfo`, which reads the memory and free disk space of the computer for the local language model, is updated to 0.40, and `ureq`, which downloads the model, to 3.6.1. Building kirja now needs Rust 1.95.
 - **Screenshots:** The picture of the bank statement import shows an account suggested from an earlier voucher (#290).
 
 ## [0.29.0] - 2026-12-30

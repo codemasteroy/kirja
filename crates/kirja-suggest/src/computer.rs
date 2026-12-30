@@ -29,7 +29,8 @@ pub fn unsuitable_reason() -> Option<String> {
 fn total_memory() -> Option<u64> {
     let mut system = sysinfo::System::new().ok()?;
     system.refresh_memory();
-    Some(system.total_memory())
+    // It is 0 if it could not be read.
+    Some(system.total_memory()).filter(|bytes| *bytes > 0)
 }
 
 /// The free space of the disk that `dir` is on, or `None` if it can't be told.

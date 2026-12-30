@@ -24,7 +24,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["kirja contributors"]
 repository = "https://github.com/codemasteroy/kirja"
-rust-version = "1.94"
+rust-version = "1.95"
 # Internal crates are not published to crates.io.
 publish = false
 
@@ -64,7 +64,8 @@ typst-pdf = "0.15"
 typst-assets = { version = "0.15", features = ["fonts"] }
 
 # Receipts for the MCP server: drawn pages of PDFs and smaller copies of photos. Typst uses the same
-# crates. `embed-cmaps` is off, because only East Asian text without its own tables needs it.
+# crates, but still an older `hayro`, so both versions are built. `embed-cmaps` is off, because only
+# East Asian text without its own tables needs it.
 hayro = { version = "0.10", default-features = false, features = ["embed-fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::{InterpreterSettings, InterpreterWarning};
 use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
@@ -200,7 +200,12 @@ fn draw(content: Vec<u8>, page: u32, area: Area) -> Result<PdfPage> {
     let incomplete = Arc::new(AtomicBool::new(false));
     let (unread, unknown) = (incomplete.clone(), incomplete.clone());
     let interpreter = InterpreterSettings {
-        warning_sink: Arc::new(move |_| unread.store(true, Relaxed)),
+        warning_sink: Arc::new(move |warning| {
+            // An unticked box in a form often has no picture, and nothing is missing then.
+            if !matches!(warning, InterpreterWarning::UnresolvedAnnotationAppearance) {
+                unread.store(true, Relaxed);
+            }
+        }),
         // Tables for text in some fonts, mostly East Asian ones, that are not in the PDF.
         cmap_resolver: Arc::new(move |_| {
             unknown.store(true, Relaxed);
@@ -304,6 +309,17 @@ mod tests {
             let page = draw(pdf("0 0 300 400", drawing), 2, WHOLE).unwrap();
             assert!(page.incomplete, "{drawing}");
         }
+    }
+
+    #[test]
+    fn an_unticked_box_is_not_missing() {
+        let page = String::from_utf8(pdf("0 0 300 400", "")).unwrap().replace(
+            "/Contents 5 0 R",
+            "/Contents 5 0 R/Annots[<</Type/Annot/Subtype/Widget/FT/Btn/Rect[9 9 20 20]\
+             /AS/Off/AP<</N<</Yes 5 0 R>>>>>>]",
+        );
+        assert!(page.contains("/AS/Off"));
+        assert!(!draw(page.into_bytes(), 2, WHOLE).unwrap().incomplete);
     }
 
     #[test]
