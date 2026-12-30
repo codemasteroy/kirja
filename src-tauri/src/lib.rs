@@ -327,7 +327,10 @@ pub struct LedgerSnapshot {
     pub organization: Organization,
     pub fiscal_years: Vec<FiscalYear>,
     pub accounts: Vec<Account>,
+    /// Of the active fiscal year.
     pub account_summaries: BTreeMap<String, AccountActivitySummary>,
+    /// Accounts with vouchers in any fiscal year.
+    pub accounts_with_vouchers: Vec<String>,
     pub vat_codes: Vec<VatCode>,
     pub voucher_series: Vec<VoucherSeries>,
     pub vouchers: Vec<Voucher>,
@@ -961,6 +964,7 @@ fn build_snapshot(
     };
 
     let account_summaries = compute_account_summaries(&accounts, &vouchers)?;
+    let accounts_with_vouchers = store.accounts_with_vouchers().map_err(|e| e.to_string())?;
     let contacts = store.list_contacts().map_err(|e| e.to_string())?;
     let invoices = store
         .list_current_invoices(active_fiscal_year_id.as_deref())
@@ -1010,6 +1014,7 @@ fn build_snapshot(
         fiscal_years,
         accounts,
         account_summaries,
+        accounts_with_vouchers,
         vat_codes,
         voucher_series,
         vouchers,

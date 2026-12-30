@@ -336,22 +336,22 @@
     },
     {
       "account_type": "revenue",
-      "code": "3000",
-      "default_vat_code": "ALV255",
-      "is_active": true,
-      "is_heading": false,
-      "name": "Myynti 25,5 %",
-      "parent_code": "3000H",
-      "report_group": "revenue"
-    },
-    {
-      "account_type": "revenue",
       "code": "3000H",
       "default_vat_code": null,
       "is_active": true,
       "is_heading": true,
       "name": "LIIKEVAIHTO JA TUOTOT",
       "parent_code": null,
+      "report_group": "revenue"
+    },
+    {
+      "account_type": "revenue",
+      "code": "3000",
+      "default_vat_code": "ALV255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Myynti 25,5 %",
+      "parent_code": "3000H",
       "report_group": "revenue"
     },
     {
@@ -436,22 +436,22 @@
     },
     {
       "account_type": "expense",
-      "code": "4000",
-      "default_vat_code": "OSTO255",
-      "is_active": true,
-      "is_heading": false,
-      "name": "Ostot 25,5 %",
-      "parent_code": "4000H",
-      "report_group": "materials_and_services"
-    },
-    {
-      "account_type": "expense",
       "code": "4000H",
       "default_vat_code": null,
       "is_active": true,
       "is_heading": true,
       "name": "MATERIAALIT JA PALVELUT",
       "parent_code": null,
+      "report_group": "materials_and_services"
+    },
+    {
+      "account_type": "expense",
+      "code": "4000",
+      "default_vat_code": "OSTO255",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Ostot 25,5 %",
+      "parent_code": "4000H",
       "report_group": "materials_and_services"
     },
     {
@@ -566,22 +566,22 @@
     },
     {
       "account_type": "expense",
-      "code": "5000",
-      "default_vat_code": "VEROTON",
-      "is_active": true,
-      "is_heading": false,
-      "name": "Palkat ja palkkiot",
-      "parent_code": "5000H",
-      "report_group": "personnel_expenses"
-    },
-    {
-      "account_type": "expense",
       "code": "5000H",
       "default_vat_code": null,
       "is_active": true,
       "is_heading": true,
       "name": "HENKILÖSTÖKULUT",
       "parent_code": null,
+      "report_group": "personnel_expenses"
+    },
+    {
+      "account_type": "expense",
+      "code": "5000",
+      "default_vat_code": "VEROTON",
+      "is_active": true,
+      "is_heading": false,
+      "name": "Palkat ja palkkiot",
+      "parent_code": "5000H",
       "report_group": "personnel_expenses"
     },
     {
@@ -814,6 +814,10 @@
       "parent_code": "9900H",
       "report_group": "income_taxes"
     }
+  ],
+  "accounts_with_vouchers": [
+    "1910",
+    "4000"
   ],
   "active_fiscal_year_id": "fy-00000000-0000-4000-8000-000000000001",
   "billing_issues": [],

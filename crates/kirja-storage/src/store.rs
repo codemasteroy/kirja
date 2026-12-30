@@ -1076,10 +1076,20 @@ impl LedgerStore {
     /// SQLite's `trg_accounts_referenced_no_reclassify` prevents changing `account_type`,
     /// `report_group`, or `is_heading` once the account is referenced by any committed voucher.
     pub fn update_account(&self, account: &Account) -> Result<Account, StorageError> {
-        if self.get_account(account.code.trim())?.is_none() {
+        let Some(existing) = self.get_account(account.code.trim())? else {
             return Err(DomainError::UnknownAccount(account.code.trim().into()).into());
-        }
+        };
         let normalized = validate_existing_account(account)?;
+        if existing.is_heading && !normalized.is_heading {
+            let has_accounts: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM accounts WHERE parent_code = ?1)",
+                params![normalized.code],
+                |row| row.get(0),
+            )?;
+            if has_accounts {
+                return Err(DomainError::HeadingWithAccounts(normalized.code).into());
+            }
+        }
         self.validate_account_references(&normalized)?;
 
         self.conn.execute(
@@ -1106,11 +1116,12 @@ impl LedgerStore {
         Ok(normalized)
     }
 
-    /// List all accounts ordered by code.
+    /// List all accounts ordered by code, each heading before its group (see
+    /// [`sort_chart_of_accounts`]).
     pub fn list_accounts(&self) -> Result<Vec<Account>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT code, name, account_type, parent_code, is_heading, default_vat_code, report_group, is_active
-             FROM accounts ORDER BY code ASC",
+             FROM accounts",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -1146,7 +1157,20 @@ impl LedgerStore {
                 is_active: is_active != 0,
             });
         }
+        sort_chart_of_accounts(&mut out);
         Ok(out)
+    }
+
+    /// The codes of the accounts with committed vouchers in any fiscal year. Their type, report group
+    /// and heading status can't be changed (`trg_accounts_referenced_no_reclassify`).
+    pub fn accounts_with_vouchers(&self) -> Result<Vec<String>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT code FROM accounts
+             WHERE EXISTS (SELECT 1 FROM voucher_lines WHERE account_code = accounts.code)
+             ORDER BY code",
+        )?;
+        let codes = stmt.query_map([], |row| row.get(0))?;
+        Ok(codes.collect::<Result<_, _>>()?)
     }
 
     /// List all configured VAT codes.
@@ -6027,6 +6051,55 @@ fn credited_vat_reasons(
         .into_iter()
         .filter_map(|l| Some(((l.account_code, l.vat_code), l.vat_reason?)))
         .collect())
+}
+
+/// Sort accounts by code, with each heading before the first account under it. The code of a heading
+/// alone does not tell its place: a template has `3000H` for the group of `3000`, and a Tappio import
+/// numbers its headings `TLK-H001`, `TLK-H002`, ...
+fn sort_chart_of_accounts(accounts: &mut [Account]) {
+    /// As in `validate_account_references`. Also ends a loop of parents in a corrupted file.
+    const MAX_DEPTH: usize = 64;
+
+    let by_code: HashMap<&str, &Account> = accounts.iter().map(|a| (a.code.as_str(), a)).collect();
+    let mut first_code: HashMap<&str, &str> = accounts
+        .iter()
+        .map(|a| {
+            let code = a.code.as_str();
+            let number = a
+                .is_heading
+                .then(|| code.strip_suffix('H'))
+                .flatten()
+                .filter(|n| !n.is_empty());
+            (code, number.unwrap_or(code))
+        })
+        .collect();
+    let mut depths: HashMap<&str, usize> = HashMap::new();
+    for account in accounts.iter() {
+        let own = first_code[account.code.as_str()];
+        let mut parent = account.parent_code.as_deref();
+        let mut depth = 0;
+        while let Some(heading) = parent.and_then(|code| by_code.get(code)) {
+            if depth == MAX_DEPTH {
+                break;
+            }
+            depth += 1;
+            if heading.is_heading {
+                let first = first_code.get_mut(heading.code.as_str()).unwrap();
+                *first = own.min(first);
+            }
+            parent = heading.parent_code.as_deref();
+        }
+        depths.insert(&account.code, depth);
+    }
+    let keys: HashMap<String, (String, bool, usize)> = accounts
+        .iter()
+        .map(|a| {
+            let code = a.code.as_str();
+            let key = (first_code[code].to_string(), !a.is_heading, depths[code]);
+            (a.code.clone(), key)
+        })
+        .collect();
+    accounts.sort_by(|a, b| (&keys[&a.code], &a.code).cmp(&(&keys[&b.code], &b.code)));
 }
 
 fn query_vat_codes(conn: &Connection) -> Result<Vec<VatCode>, StorageError> {

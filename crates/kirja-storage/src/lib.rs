@@ -1385,6 +1385,126 @@ mod tests {
     }
 
     #[test]
+    fn headings_are_listed_before_their_group() {
+        for template in [
+            TemplateKind::Liikekirjuri,
+            TemplateKind::Yhdistys,
+            TemplateKind::AsuntoOy,
+            TemplateKind::Vuokraustoiminta,
+        ] {
+            let store = LedgerStore::create_in_memory(InitLedgerParams {
+                org_name: "Esimerkki".into(),
+                business_id: None,
+                domicile: None,
+                template,
+                fiscal_year_name: "2026".into(),
+                fiscal_year_start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                fiscal_year_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            })
+            .unwrap();
+            let mut heading = store.get_account("3000H").unwrap().unwrap();
+            heading.name = "MYYNTI".into();
+            store.update_account(&heading).unwrap();
+
+            let accounts = store.list_accounts().unwrap();
+            let position = |code: &str| accounts.iter().position(|a| a.code == code).unwrap();
+            for (i, account) in accounts.iter().enumerate() {
+                if let Some(parent) = &account.parent_code {
+                    assert!(position(parent) < i, "{template:?}: {}", account.code);
+                }
+            }
+            assert_eq!(accounts[position("3000H")], heading);
+            // Ordinary accounts are still in the order of their codes.
+            assert!(accounts
+                .iter()
+                .filter(|a| !a.is_heading)
+                .is_sorted_by_key(|a| &a.code));
+        }
+    }
+
+    #[test]
+    fn a_heading_with_accounts_under_it_stays_a_heading() {
+        let (store, _) = test_ledger();
+        let mut heading = store.get_account("3000H").unwrap().unwrap();
+        heading.is_heading = false;
+        assert!(matches!(
+            store.update_account(&heading),
+            Err(StorageError::Domain(kirja_core::DomainError::HeadingWithAccounts(code))) if code == "3000H"
+        ));
+        assert!(store.get_account("3000H").unwrap().unwrap().is_heading);
+
+        // Once the accounts are moved it can become an account.
+        for mut account in store.list_accounts().unwrap() {
+            if account.parent_code.as_deref() == Some("3000H") {
+                account.parent_code = None;
+                store.update_account(&account).unwrap();
+            }
+        }
+        assert!(!store.update_account(&heading).unwrap().is_heading);
+        // An ordinary account with accounts under it, as from Tappio, can still be edited.
+        let mut child = store.get_account("3010").unwrap().unwrap();
+        child.parent_code = Some("3000H".into());
+        store.update_account(&child).unwrap();
+        heading.name = "Myynti".into();
+        store.update_account(&heading).unwrap();
+    }
+
+    #[test]
+    fn headings_are_listed_by_their_group_and_not_by_their_code() {
+        let (store, _) = test_ledger();
+        let add = |code: &str, parent: Option<&str>, is_heading: bool| {
+            let mut account = store.get_account("3000").unwrap().unwrap();
+            account.code = code.into();
+            account.parent_code = parent.map(Into::into);
+            account.is_heading = is_heading;
+            account.default_vat_code = None;
+            store.create_account(&account).unwrap();
+        };
+        // As in a Tappio import: nested headings, and an account under an account.
+        add("TLK-H001", None, true);
+        add("TLK-H002", Some("TLK-H001"), true);
+        add("0110", Some("TLK-H002"), false);
+        add("0105", Some("0110"), false);
+        add("TLK-H003", Some("TLK-H001"), true);
+        add("0120", Some("TLK-H003"), false);
+        // A heading under a heading, both with the number of the same group.
+        add("0200G", None, true);
+        add("0200H", Some("0200G"), true);
+        add("0200", Some("0200H"), false);
+        // Without accounts.
+        add("0300H", None, true);
+        add("0300", None, false);
+
+        let list = |n: usize| {
+            let accounts = store.list_accounts().unwrap();
+            accounts
+                .into_iter()
+                .take(n)
+                .map(|a| a.code)
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            "TLK-H001", "TLK-H002", "0105", "0110", "TLK-H003", "0120", "0200G", "0200H", "0200",
+            "0300H", "0300",
+        ];
+        assert_eq!(list(expected.len()), expected);
+
+        // A code that is only the letter is not a number without it.
+        add("H", None, true);
+        assert_eq!(list(expected.len()), expected);
+
+        // A loop of parents in a corrupted file does not hang.
+        store
+            .connection()
+            .execute(
+                "UPDATE accounts SET parent_code = 'TLK-H002' WHERE code = 'TLK-H001'",
+                [],
+            )
+            .unwrap();
+        assert!(list(usize::MAX).len() > expected.len());
+    }
+
+    #[test]
     fn reversed_fiscal_year_dates_are_refused_and_reported() {
         let (mut store, _) = test_ledger();
         // Both dates are inside the existing year.

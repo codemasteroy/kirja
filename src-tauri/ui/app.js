@@ -2151,7 +2151,7 @@ function closeAccountDetail() {
 }
 
 function accountRow(code) {
-  return Array.from($("accounts-tbody").querySelectorAll("tr.account-row")).find((r) => r.dataset.code === code);
+  return Array.from($("accounts-tbody").querySelectorAll("tr[data-code]")).find((r) => r.dataset.code === code);
 }
 
 function selectAccount(code) {
@@ -2361,7 +2361,7 @@ function renderAccounts() {
   const summaries = snapshot.account_summaries || {};
   const tbody = $("accounts-tbody");
   const focusedCode = tbody.contains(document.activeElement)
-    ? document.activeElement.closest(".account-row")?.dataset.code
+    ? document.activeElement.closest("tr[data-code]")?.dataset.code
     : undefined;
   tbody.innerHTML = "";
 
@@ -2400,22 +2400,45 @@ function renderAccounts() {
     }
   }
 
+  // The button is for the keyboard and screen readers: its click, also from Enter and Space,
+  // bubbles to the row.
+  const addRow = (tr, open) => {
+    tr.addEventListener("click", () => {
+      tr.querySelector(".account-open").focus({ preventScroll: true });
+      open();
+    });
+    tr.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        const next = ev.key === "ArrowDown" ? tr.nextElementSibling : tr.previousElementSibling;
+        if (next) {
+          ev.preventDefault();
+          next.querySelector(".account-open").focus();
+        }
+      }
+    });
+    tbody.appendChild(tr);
+    renderedCount += 1;
+  };
+
   let renderedCount = 0;
   for (const acc of snapshot.accounts) {
+    const inactiveBadge = acc.is_active ? "" : ' <span class="badge-light">Ei käytössä</span>';
     if (acc.is_heading) {
       if (filtering && !visibleHeadingCodes.has(acc.code)) continue;
       const tr = document.createElement("tr");
       tr.className = "heading-row";
+      if (!acc.is_active) tr.classList.add("is-inactive");
+      tr.dataset.code = acc.code;
+      tr.title = "Muokkaa otsikkoa";
       tr.innerHTML = `
-        <td><code>${escapeHtml(acc.code)}</code></td>
-        <td>${escapeHtml(acc.name)}</td>
+        <td><button type="button" class="account-open" aria-haspopup="dialog" aria-label="${escapeHtml(`Muokkaa otsikkoa ${acc.code} ${acc.name}`)}"><code>${escapeHtml(acc.code)}</code></button></td>
+        <td>${escapeHtml(acc.name)}${inactiveBadge}</td>
         <td class="col-acc-meta">Otsikko</td>
         <td class="col-acc-meta">—</td>
         <td class="num">—</td>
         <td class="num money-lead">—</td>
       `;
-      tbody.appendChild(tr);
-      renderedCount += 1;
+      addRow(tr, () => openAccountDialog(acc));
       continue;
     }
 
@@ -2433,7 +2456,6 @@ function renderAccounts() {
     if (isSelected) tr.classList.add("selected");
     tr.dataset.code = acc.code;
     tr.title = "Näytä tilin kirjaukset";
-    const inactiveBadge = acc.is_active ? "" : ' <span class="badge-light">Ei käytössä</span>';
     tr.innerHTML = `
       <td><button type="button" class="account-open" aria-label="${escapeHtml(`${acc.code} ${acc.name}`)}"${isSelected ? ' aria-current="true"' : ""}><code>${escapeHtml(acc.code)}</code></button></td>
       <td>${escapeHtml(acc.name)}${inactiveBadge}</td>
@@ -2442,25 +2464,7 @@ function renderAccounts() {
       <td class="num">${count > 0 ? `<span class="count-pill">${count}</span>` : '<span class="count-zero">0</span>'}</td>
       <td class="num money-lead${isNeg ? " val-negative" : ""}">${count > 0 ? escapeHtml(formatDecimalFi(balance)) : '<span class="count-zero">0,00</span>'}</td>
     `;
-    // The button is for the keyboard and screen readers: its click, also from Enter and Space,
-    // bubbles to the row.
-    tr.addEventListener("click", () => {
-      tr.querySelector(".account-open").focus({ preventScroll: true });
-      selectAccount(acc.code);
-    });
-    tr.addEventListener("keydown", (ev) => {
-      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-        const rows = Array.from(tbody.querySelectorAll("tr.account-row"));
-        const idx = rows.indexOf(tr);
-        const nextIdx = ev.key === "ArrowDown" ? idx + 1 : idx - 1;
-        if (nextIdx >= 0 && nextIdx < rows.length) {
-          ev.preventDefault();
-          rows[nextIdx].querySelector(".account-open").focus();
-        }
-      }
-    });
-    tbody.appendChild(tr);
-    renderedCount += 1;
+    addRow(tr, () => selectAccount(acc.code));
   }
 
   if (!renderedCount) {
@@ -3953,7 +3957,7 @@ function openAccountDialog(existing = null) {
   editingAccountCode = existing ? existing.code : null;
 
   $("acc-dialog-title").textContent = existing
-    ? `Muokkaa tiliä ${existing.code}`
+    ? `Muokkaa ${existing.is_heading ? "otsikkoa" : "tiliä"} ${existing.code}`
     : "Lisää uusi tili";
   $("acc-submit").textContent = existing ? "Tallenna muutokset" : "Lisää tili";
 
@@ -3969,9 +3973,15 @@ function openAccountDialog(existing = null) {
 
   const parentSel = $("acc-parent");
   parentSel.innerHTML = '<option value="">(Ei ylätiliä)</option>';
+  // The account itself and those under it can't be its parent.
+  const ownGroup = new Set(existing ? [existing.code] : []);
+  for (const code of ownGroup) {
+    for (const a of snapshot.accounts) if (a.parent_code === code) ownGroup.add(a.code);
+  }
   for (const a of snapshot.accounts) {
-    if (!a.is_heading) continue;
-    if (existing && a.code === existing.code) continue;
+    if (ownGroup.has(a.code)) continue;
+    // The current parent stays, also when it is not one to choose: in a Tappio import it can be an account.
+    if (!(a.is_heading && a.is_active) && a.code !== existing?.parent_code) continue;
     const opt = document.createElement("option");
     opt.value = a.code;
     opt.textContent = `${a.code} — ${a.name}`;
@@ -3993,12 +4003,17 @@ function openAccountDialog(existing = null) {
   $("acc-active").checked = existing ? Boolean(existing.is_active) : true;
   syncAccountHeadingState();
 
-  const summary = existing ? snapshot.account_summaries?.[existing.code] : null;
-  const hasEntries = Boolean(summary && summary.entry_count > 0);
+  const hasEntries = Boolean(existing && snapshot.accounts_with_vouchers?.includes(existing.code));
   $("acc-reclassify-note").classList.toggle("hidden", !hasEntries);
   $("acc-type").disabled = hasEntries;
   $("acc-report-group").disabled = hasEntries;
-  $("acc-heading").disabled = hasEntries;
+  // The accounts under a heading would be left without it.
+  const hasGroup = Boolean(existing?.is_heading) && snapshot.accounts.some((a) => a.parent_code === existing.code);
+  $("acc-heading").disabled = hasEntries || hasGroup;
+  $("acc-group-note").classList.toggle("hidden", !hasGroup);
+  // A hidden note would be read too.
+  if (hasGroup) $("acc-heading").setAttribute("aria-describedby", "acc-group-note");
+  else $("acc-heading").removeAttribute("aria-describedby");
 
   $("account-dialog").showModal();
   if (existing) {
@@ -4035,11 +4050,16 @@ $("account-form").addEventListener("submit", async (e) => {
     if (applyChangedSnapshot(ledgerPath, snap, { preserveEntryForm: true }) && dialog === accountDialogId) {
       $("account-dialog").close();
       if (!req.is_heading) selectAccount(req.code);
+      // The list was drawn again, so the row that had the focus is gone.
+      const focused = document.activeElement;
+      if (focused === document.body || $("account-dialog").contains(focused)) {
+        (accountRow(req.code)?.querySelector(".account-open") ?? $("account-filter")).focus();
+      }
     }
     showToast(
       isEdit
-        ? `Tili ${req.code} (${req.name}) päivitetty.`
-        : `Uusi tili ${req.code} (${req.name}) lisätty tilikarttaan.`
+        ? `${isHeading ? "Otsikko" : "Tili"} ${req.code} (${req.name}) päivitetty.`
+        : `Uusi ${isHeading ? "otsikko" : "tili"} ${req.code} (${req.name}) lisätty tilikarttaan.`
     );
   } catch (err) {
     showToast(String(err), true);
