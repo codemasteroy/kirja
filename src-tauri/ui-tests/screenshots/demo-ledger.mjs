@@ -110,7 +110,7 @@ export function buildDemoLedger(dir) {
   issue(inv3);
   kirja("invoice", "pay", "--id", inv2, "--date", "2026-11-23");
 
-  voucher("2026-11-30", "Pankin palvelumaksu 11/2026", ["8420:D:14.50", "1910:C:14.50"]);
+  voucher("2026-11-30", "Pankki — Palvelumaksu 11/2026", ["8420:D:14.50", "1910:C:14.50"]);
 
   voucher("2026-12-08", "Toimistotarvikkeet", ["8600:D:40.00:OSTO255:10.20", "1763:D:10.20", "1910:C:50.20"], ["--receipt", receipts.office]);
   voucher(
