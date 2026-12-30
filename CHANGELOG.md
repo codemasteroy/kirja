@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-30
+
+### Fixed
+- **Order of Headings in the Chart of Accounts:** A heading now comes before all accounts of its group. Before, the first account of some groups was above the heading, such as `3000` above `3000H`, and all headings from Tappio were at the end of the list. The order is the same in *Tilikartta*, `kirja accounts --all`, exports and the MCP server (#284).
+- **Editing Heading Accounts:** Click a heading in *Tilikartta*, or press Enter on it, to rename it, move it under another heading or take it out of use. Before, headings could be edited only on the command line (#285).
+- **Parent of an Account:** Editing an account in *Tilikartta* no longer removes it from under its parent when the parent is an ordinary account, as it can be after a Tappio import (#286).
+
 ## [0.28.1] - 2026-12-30
 
 ### Changed

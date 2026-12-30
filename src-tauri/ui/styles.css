@@ -1408,14 +1408,15 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 .accounts-list-card {
   padding: 12px 14px;
 }
-.accounts-table tbody tr.account-row {
+.accounts-table tbody tr[data-code] {
   cursor: pointer;
   transition: background-color 0.1s ease;
 }
-.accounts-table tbody tr.account-row:hover {
+.accounts-table tbody tr.account-row:hover,
+.accounts-table tbody tr.heading-row:hover td {
   background: var(--row-hover);
 }
-.accounts-table tbody tr.account-row:focus-within {
+.accounts-table tbody tr[data-code]:focus-within {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
@@ -1441,7 +1442,8 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 .accounts-table tbody tr.account-row.has-activity td {
   font-weight: 500;
 }
-.accounts-table tbody tr.account-row.is-inactive {
+.accounts-table tbody tr.account-row.is-inactive,
+.accounts-table tbody tr.heading-row.is-inactive td {
   color: var(--muted);
 }
 .count-pill {

@@ -163,6 +163,101 @@ test.describe("accounts in Tilikartta", () => {
   });
 });
 
+test("a heading in Tilikartta can be edited with the mouse and the keyboard", async ({ app }) => {
+  const { page } = app;
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core;
+    const real = core.invoke;
+    core.invoke = async (cmd, args) => {
+      if (cmd !== "update_account") return real(cmd, args);
+      window.updated = args.req;
+      const changed = window.__kirjaTest.snapshot;
+      Object.assign(changed.accounts.find((a) => a.code === args.req.code), args.req);
+      return structuredClone(changed);
+    };
+    // Changes the ledger, so that reading it again does not undo it.
+    window.setParent = (code, parent) => {
+      window.__kirjaTest.snapshot.accounts.find((a) => a.code === code).parent_code = parent;
+      return refreshSnapshotIfChanged({ force: true });
+    };
+  });
+  await page.keyboard.press("F4");
+  const dialog = page.locator("#account-dialog");
+  const row = page.locator('.heading-row[data-code="3000H"]');
+  const button = row.getByRole("button");
+  await expect(button).toHaveAccessibleName(/3000H LIIKEVAIHTO/);
+  await row.locator("td").nth(1).click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(button).toBeFocused();
+
+  // The arrow keys reach it from the accounts around it.
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator('.account-row[data-code="3000"]').getByRole("button")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#acc-code")).toHaveValue("3000H");
+  await expect(page.locator("#acc-dialog-title")).toHaveText("Muokkaa otsikkoa 3000H");
+  await expect(page.locator("#acc-heading")).toBeChecked();
+  // It has accounts under it.
+  await expect(page.locator("#acc-heading")).toBeDisabled();
+  await page.locator("#acc-name").fill("MYYNTI");
+  await page.locator("#acc-active").uncheck();
+  await page.locator("#acc-submit").click();
+  await expect(dialog).toBeHidden();
+  await expect(row).toContainText("MYYNTI Ei käytössä");
+  await expect(button).toBeFocused();
+  expect(await page.evaluate(() => window.updated)).toMatchObject({
+    code: "3000H", name: "MYYNTI", is_heading: true, is_active: false, account_type: "revenue", default_vat_code: null,
+  });
+  await expect(page.locator("#toast")).toContainText("Otsikko 3000H (MYYNTI) päivitetty.");
+
+  // Out of use it is not offered as a parent, but stays as the parent it is.
+  const parents = page.locator("#acc-parent");
+  await page.locator("#btn-add-account").click();
+  await expect(parents.locator('option[value="4000H"]')).toHaveCount(1);
+  await expect(parents.locator('option[value="3000H"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => openAccountDialog(snapshot.accounts.find((a) => a.code === "3010")));
+  await expect(parents).toHaveValue("3000H");
+  await page.keyboard.press("Escape");
+  // So does an ordinary account.
+  await page.evaluate(async () => {
+    await setParent("3020", "3010");
+    openAccountDialog(snapshot.accounts.find((a) => a.code === "3020"));
+  });
+  await expect(parents).toHaveValue("3010");
+  await page.keyboard.press("Escape");
+  // A heading under this one can't be its parent.
+  await page.evaluate(async () => {
+    await setParent("5000H", "4000H");
+    openAccountDialog(snapshot.accounts.find((a) => a.code === "4000H"));
+  });
+  await expect(parents.locator('option[value="7000H"]')).toHaveCount(1);
+  await expect(parents.locator('option[value="5000H"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // When a search hides the saved heading, the focus goes to the search field.
+  await page.locator("#account-filter").fill("liiketoiminnan muut");
+  const other = page.locator('.heading-row[data-code="7000H"]');
+  await other.getByRole("button").press("Enter");
+  await page.locator("#acc-name").fill("KULUT");
+  await page.locator("#acc-submit").click();
+  await expect(dialog).toBeHidden();
+  await expect(other).toHaveCount(0);
+  await expect(page.locator("#account-filter")).toBeFocused();
+
+  // A heading that becomes an account keeps the focus.
+  await page.evaluate(() => setParent("6850", null));
+  await page.locator("#account-filter").fill("");
+  await page.locator('[data-code="6800H"]').getByRole("button").press("Enter");
+  await page.locator("#acc-heading").uncheck();
+  await page.locator("#acc-submit").click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('.account-row[data-code="6800H"]').getByRole("button")).toBeFocused();
+});
+
 test.describe("the focus in Tilikartta", () => {
   test.use({ backend });
   const button = (page, code) => page.locator(`.account-row[data-code="${code}"]`).getByRole("button");
