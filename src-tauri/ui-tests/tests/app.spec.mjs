@@ -5900,7 +5900,7 @@ test.describe("language model", () => {
     const event = (row_number, description, more) => ({
       row_number, transaction_label: description, direction: "DBIT", entry_date: "2026-02-12",
       gross_amount: "12.55", vat_rate: "0", source_account: "1910", target_account: "2990",
-      is_account_unknown: true, description, ...more,
+      description, ...more,
     });
     test.use({
       backend: {
@@ -5919,9 +5919,9 @@ test.describe("language model", () => {
           events: [
             event(1, "VR"), event(2, "Pankki"), event(3, "Outo"),
             event(4, "Asiakas", { direction: "CRDT", source_account: "2990", target_account: "1910" }),
-            event(5, "Vuokra", { target_account: "7230", is_account_unknown: false }),
+            event(5, "Vuokra", { target_account: "7230" }),
             // Pays an invoice that is already booked
-            event(6, "Elisa", { is_account_unknown: false }),
+            event(6, "Elisa", { may_pay_booked_invoice: true }),
           ],
           skipped_rows: [], matched_invoice_count: 0, matched_payroll_count: 0,
           history_suggestion_count: 0, open_account_count: 4,
@@ -5979,13 +5979,15 @@ test.describe("language model", () => {
       await button.click();
       await expect(button).toHaveText("Keskeytä (1/3)");
       await expect(rows.nth(0)).toHaveClass(/model-working/);
-      await expect(button).toHaveClass(/model-thinking/);
+      await expect(page.locator("#csv-sentti")).toBeVisible();
       // The VAT rate was chosen for the old date.
       await rows.nth(0).locator(".csv-ev-date").fill("30.12.2025");
       await button.click();
       await page.evaluate(() => window.__answer());
       await expect(button).toHaveText("Ehdota puuttuvat tilit");
       await expect(rows.nth(0).locator(".csv-ev-target")).toHaveValue("2990");
+      await expect(page.locator("#csv-sentti")).toBeHidden();
+      await expect(page.locator("#toast")).toHaveText("Ehdottaminen keskeytettiin.");
       await expect(page.locator(".csv-history-pill")).toHaveCount(0);
       expect(await app.calls("suggest_purchase_account")).toHaveLength(1);
     });
@@ -6053,12 +6055,13 @@ test.describe("language model", () => {
         window.__kirjaTest.beforeModelAnswers = () => new Promise((r) => { window.__answer = r; });
       });
       await page.locator("#btn-draft-suggest").click();
-      await expect(page.locator("#btn-draft-suggest")).toHaveText("Malli miettii…");
-      await expect(page.locator("#v-lines-body")).toHaveClass("model-working");
+      const sentti = page.locator("#draft-sentti");
+      await expect(sentti).toBeVisible();
+      expect(await sentti.locator("img").evaluate((img) => img.decode().then(() => img.naturalWidth))).toBeGreaterThan(0);
       await page.locator("#v-lines-body .line-account").first().fill("4000");
       await page.evaluate(() => window.__answer());
       await expect(page.locator("#toast")).toContainText("ehdotusta ei käytetty");
-      await expect(page.locator(".model-working, .model-thinking")).toHaveCount(0);
+      await expect(sentti).toBeHidden();
       await expect(page.locator("#v-desc")).toHaveValue("Kuitti puhelimesta");
       await expect(page.locator("#v-lines-body .line-account").first()).toHaveValue("4000");
     });

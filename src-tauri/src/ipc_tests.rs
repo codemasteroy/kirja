@@ -3978,12 +3978,12 @@ fn bank_rows_get_the_account_and_vat_of_an_earlier_voucher() {
             "target_account"
         };
         assert_eq!(events[i][contra], "2990");
-        // The model is not asked about what may pay an invoice, as its cost is already booked.
+        // The model is not asked about these.
         let may_pay_invoice = [2, 6].contains(&i);
-        let is_unknown = events[i]["is_account_unknown"] == json!(true);
-        assert_eq!(is_unknown, !may_pay_invoice, "{}", events[i]);
+        let is_marked = events[i]["may_pay_booked_invoice"] == json!(true);
+        assert_eq!(is_marked, may_pay_invoice, "{}", events[i]);
     }
-    assert!(events[0]["is_account_unknown"].is_null());
+    assert!(events[0]["may_pay_booked_invoice"].is_null());
     assert_eq!(preview["history_suggestion_count"], 2);
     assert_eq!(preview["open_account_count"], 5);
 
@@ -4189,8 +4189,8 @@ fn the_model_reads_a_receipt_and_earlier_vouchers_come_first() {
     let error = h.err("suggest_receipt_lines", ask("Kuitti puhelimesta"));
     assert!(error.contains("kuvien luku"), "{error}");
     install(dir.path(), "photos");
-    let res = h.ok("suggest_receipt_lines", ask("Kuitti"));
-    assert_eq!(res["description"], "VR — Junalippu");
+    let res = h.ok("suggest_receipt_lines", ask("Lasku 4711"));
+    assert_eq!(res["description"], "VR — Junalippu — Lasku 4711");
     assert_eq!(res["chosen_account"], "7800");
     let amounts: Vec<_> = (res["lines"].as_array().unwrap().iter())
         .map(|l| {
@@ -4214,6 +4214,10 @@ fn the_model_reads_a_receipt_and_earlier_vouchers_come_first() {
     assert_eq!(res["chosen_account"], Value::Null);
     assert_eq!(res["lines"][0]["account_code"], "4000");
     assert_eq!(res["lines"][1]["account_code"], "1910");
+    // An earlier voucher doesn't need the model.
+    let res = h.ok("suggest_receipt_lines", ask("Kahvila Oy"));
+    assert_eq!(res["description"], Value::Null);
+    assert_eq!(res["lines"][0]["account_code"], "4000");
     // Nothing readable in the photo
     let res = h.ok("suggest_receipt_lines", ask(""));
     assert_eq!(

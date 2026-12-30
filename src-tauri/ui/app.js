@@ -3035,8 +3035,9 @@ function csvRowsForModel() {
     return (
       tr.dataset.direction === "DBIT" &&
       !tr.customLines && !tr.editorRow && !tr.linesPending &&
-      // Not a payment of an invoice whose cost is already booked, see `is_account_unknown` in Rust
-      tr.event.is_account_unknown &&
+      // Its cost would be booked twice.
+      !tr.event.may_pay_booked_invoice &&
+      !tr.matchedPayroll && !tr.matchedInvoice && !tr.event.match_note &&
       // VAT that the user typed is kept
       !csvFieldIsChanged(tr, ".csv-ev-vat") && !csvFieldIsChanged(tr, ".csv-ev-vat-acct") &&
       (!target || target === UNCLASSIFIED_ACCOUNT)
@@ -3061,9 +3062,10 @@ $("btn-csv-suggest").addEventListener("click", async () => {
   const rows = csvRowsForModel();
   const ledgerPath = snapshot.file_path;
   let found = 0;
+  let edited = 0;
   modelSuggesting = true;
   stopModelSuggestions = false;
-  button.classList.add("model-thinking");
+  $("csv-sentti").classList.remove("hidden");
   const state = (tr) => JSON.stringify([...tr.querySelectorAll("input")].map((el) => el.value));
   const canFill = (tr) => tr.isConnected && csvRowsForModel().includes(tr);
   try {
@@ -3083,21 +3085,24 @@ $("btn-csv-suggest").addEventListener("click", async () => {
       } finally {
         tr.classList.remove("model-working");
       }
-      if (!account || statementBooking || !canFill(tr) || state(tr) !== asked) continue;
+      if (!account) continue;
+      if (statementBooking || !canFill(tr) || state(tr) !== asked) {
+        edited += 1;
+        continue;
+      }
       if (snapshot.file_path !== ledgerPath) break;
       applyModelAccount(tr, account);
       found += 1;
     }
-    showToast(
-      found
-        ? `Malli ehdotti tiliä ${found}/${rows.length} ostolle. Tarkista ehdotukset.`
-        : "Malli ei ollut varma yhdestäkään tilistä. Valitse tilit itse."
-    );
+    if (found) showToast(`Malli ehdotti tiliä ${found}/${rows.length} ostolle. Tarkista ehdotukset.`);
+    else if (stopModelSuggestions) showToast("Ehdottaminen keskeytettiin.");
+    else if (edited) showToast("Muokkasit tapahtumia sillä välin, joten ehdotuksia ei käytetty.");
+    else showToast("Malli ei ollut varma yhdestäkään tilistä. Valitse tilit itse.");
   } catch (err) {
     showToast(String(err), true);
   } finally {
     modelSuggesting = false;
-    button.classList.remove("model-thinking");
+    $("csv-sentti").classList.add("hidden");
     button.textContent = "Ehdota puuttuvat tilit";
     const hadFocus = document.activeElement === button;
     updateCsvSuggestButton();
@@ -3123,6 +3128,8 @@ function applyModelAccount(tr, account) {
   source.defaultValue = source.value;
   if (!tr.isFromModel) {
     tr.isFromModel = true;
+    // The user cleared the account of the earlier voucher.
+    tr.querySelector(".csv-history-pill")?.remove();
     const pill = document.createElement("span");
     pill.className = "inv-badge inv-badge-draft csv-history-pill";
     pill.title = "Kielimalli ehdotti tiliä ja ALV:tä. Tarkista ne.";
@@ -3147,9 +3154,7 @@ $("btn-draft-suggest").addEventListener("click", async () => {
   const entryDate = parseFiDateToIso(date);
   if (!entryDate) return showToast("Tarkista päivämäärä ensin.", true);
   button.setAttribute("aria-busy", "true");
-  button.textContent = "Malli miettii…";
-  button.classList.add("model-thinking");
-  $("v-lines-body").classList.add("model-working");
+  $("draft-sentti").classList.remove("hidden");
   try {
     const res = await invoke("suggest_receipt_lines", {
       ledgerPath: form.ledgerPath, draftId: editingDraftId, description, entryDate,
@@ -3175,9 +3180,7 @@ $("btn-draft-suggest").addEventListener("click", async () => {
     showToast(String(err), true);
   } finally {
     button.removeAttribute("aria-busy");
-    button.classList.remove("model-thinking");
-    $("v-lines-body").classList.remove("model-working");
-    button.textContent = "Ehdota tiliöintiä";
+    $("draft-sentti").classList.add("hidden");
   }
 });
 

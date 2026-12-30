@@ -2382,36 +2382,13 @@ input.fi-date.invalid-date {
   .modal-about[open] { display: block; }
 }
 
-/* While the language model works: columns that go up and down on the button, and light that moves
-   over the fields it is working on. */
-.model-thinking::before {
-  content: "";
-  width: 14px;
-  height: 14px;
-  margin-right: 7px;
-  flex: none;
-  display: inline-block;
-  vertical-align: -2px;
-  --bar: linear-gradient(currentColor, currentColor) no-repeat;
-  background: var(--bar) 0 100%, var(--bar) 50% 100%, var(--bar) 100% 100%;
-  background-size: 3px 40%, 3px 100%, 3px 60%;
-  animation: model-columns 1.2s ease-in-out infinite;
+/* While the language model works */
+.sentti-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
 }
-.model-working input {
-  background-image: linear-gradient(100deg, transparent 35%, var(--accent-border) 50%, transparent 65%);
-  background-size: 250% 100%;
-  animation: model-light 1.6s linear infinite;
-}
-@keyframes model-columns {
-  0%, 100% { background-size: 3px 30%, 3px 100%, 3px 55%; }
-  33% { background-size: 3px 100%, 3px 45%, 3px 25%; }
-  66% { background-size: 3px 55%, 3px 25%, 3px 100%; }
-}
-@keyframes model-light {
-  from { background-position: 150% 0; }
-  to { background-position: -100% 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .model-thinking::before, .model-working input { animation: none; }
-  .model-working input { background-image: none; }
-}
+.sentti-working img { height: 52px; width: auto; margin: -6px 0; }
+.csv-event-row.model-working td { background: var(--row-selected); }

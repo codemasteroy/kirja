@@ -316,7 +316,8 @@ pub struct ReceiptSuggestion {
 }
 
 /// The lines of a phone receipt that has none. `description` and `entry_date` are what the form has
-/// now. If the description names no seller, the model reads the photo first.
+/// now. An earlier voucher comes first. If there is none and the description names no seller, the
+/// model reads the photo.
 #[tauri::command]
 pub async fn suggest_receipt_lines<R: Runtime>(
     app: AppHandle<R>,
@@ -345,6 +346,13 @@ pub async fn suggest_receipt_lines<R: Runtime>(
         .map_err(|e| e.to_string())?;
     let books = Books::read(&store)?;
     let description = description.trim().to_string();
+    let suggester = LineSuggester::new(&vouchers, &books.accounts, &books.vat_codes);
+    if let Some(lines) = suggester.suggest_like(&draft, &description) {
+        return Ok(ReceiptSuggestion {
+            lines,
+            ..Default::default()
+        });
+    }
     let photo = if !names_party(&description) {
         if !local.files()[1].is_installed(&dir) {
             return Err("Kirjoita selitteeseen myyjä, tai lataa myös kuvien luku (F8).".into());
@@ -366,26 +374,24 @@ pub async fn suggest_receipt_lines<R: Runtime>(
     drop(store);
 
     blocking(move || {
-        let suggester = LineSuggester::new(&vouchers, &books.accounts, &books.vat_codes);
         local.with_process(&dir, books.purchase_accounts()?, |process| {
-            let read = match &photo {
-                Some(photo) => {
-                    let answer = process.read_photo(photo, PHOTO_REQUEST)?;
-                    match seller_from_photo(&answer) {
-                        Some(text) => Some(text),
-                        None => return Ok(ReceiptSuggestion::default()),
-                    }
+            let mut read = None;
+            if let Some(photo) = &photo {
+                let answer = process.read_photo(photo, PHOTO_REQUEST)?;
+                let Some(text) = seller_from_photo(&answer) else {
+                    return Ok(ReceiptSuggestion::default());
+                };
+                let suggester = LineSuggester::new(&vouchers, &books.accounts, &books.vat_codes);
+                if let Some(lines) = suggester.suggest_like(&draft, &text) {
+                    return Ok(ReceiptSuggestion {
+                        description: Some(with_number(&text, &description)),
+                        lines,
+                        chosen_account: None,
+                    });
                 }
-                None => None,
-            };
-            let text = read.as_deref().unwrap_or(&description);
-            if let Some(lines) = suggester.suggest_like(&draft, text) {
-                return Ok(ReceiptSuggestion {
-                    description: read,
-                    lines,
-                    chosen_account: None,
-                });
+                read = Some(text);
             }
+            let text = read.as_deref().unwrap_or(&description);
             let chosen = books.choose(process, text, draft.entry_date)?;
             let lines = chosen.map(|(account, vat)| {
                 let vat = match vat {
@@ -395,11 +401,20 @@ pub async fn suggest_receipt_lines<R: Runtime>(
                 purchase_lines(&draft, &account.code, vat)
             });
             Ok(ReceiptSuggestion {
-                description: read,
+                description: read.map(|text| with_number(&text, &description)),
                 lines: lines.unwrap_or_default(),
                 chosen_account: chosen.map(|(a, _)| a.code.clone()),
             })
         })
     })
     .await
+}
+
+/// What was read from the photo, with the user's description if it has a number, as `Lasku 4711`.
+fn with_number(read: &str, description: &str) -> String {
+    if description.chars().any(|c| c.is_ascii_digit()) {
+        format!("{read} — {description}")
+    } else {
+        read.to_string()
+    }
 }

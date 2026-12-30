@@ -2695,7 +2695,7 @@ fn csv_event_voucher(
             .unwrap_or_else(|| ev.description.clone()),
         possible_duplicate: None,
         history_voucher: None,
-        is_account_unknown: false,
+        may_pay_booked_invoice: false,
         blocked: None,
         is_account_from_rule: false,
         is_archive_reference: false,
