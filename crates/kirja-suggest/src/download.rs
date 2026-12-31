@@ -46,15 +46,21 @@ pub const PHOTO_MODEL: ModelFile = ModelFile {
     sha256: "042cc2561806cd3b5cb5efb25cab76911e3100c43cc09d854904f921924b1429",
 };
 
-/// Whether the user had downloaded a model that kirja doesn't use any more.
-pub fn has_old_model(dir: &Path) -> bool {
-    dir.join(OLD_MODEL).is_file()
+/// The file of a model that kirja doesn't use any more, and an unfinished download of it.
+fn old_model_paths(dir: &Path) -> [PathBuf; 2] {
+    [dir.join(OLD_MODEL), dir.join(format!("{OLD_MODEL}.part"))]
 }
 
-/// Delete a model that kirja doesn't use any more, and an unfinished download of it.
+/// Whether there is something of a model that kirja doesn't use any more.
+pub fn has_old_model(dir: &Path) -> bool {
+    old_model_paths(dir).iter().any(|p| p.is_file())
+}
+
+/// Delete a model that kirja doesn't use any more.
 pub fn delete_old_model(dir: &Path) -> Result<(), String> {
-    remove_if_there(&dir.join(OLD_MODEL))?;
-    remove_if_there(&dir.join(format!("{OLD_MODEL}.part")))
+    old_model_paths(dir)
+        .iter()
+        .try_for_each(|p| remove_if_there(p))
 }
 
 fn remove_if_there(path: &Path) -> Result<(), String> {
