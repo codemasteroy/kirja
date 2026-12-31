@@ -21,8 +21,9 @@ CACHE = HERE / "data" / "pairs.json"
 MAX_BYTES = 120_000_000
 WORKERS = 4
 
-SUPPLIER = {"toimittaja", "toimittajanimi", "toimittajannimi"}
-ACCOUNT = {"tilinnimi", "tilinimi", "tilinselite", "kirjanpidontilinnimi", "jhstilinnimi", "pääkirjatilinnimi"}
+# The best first: some files have the number of the supplier in "Toimittaja".
+SUPPLIER = ["toimittajannimi", "toimittajanimi", "toimittaja"]
+ACCOUNT = ["tilinnimi", "tilinimi", "tilinselite", "kirjanpidontilinnimi", "jhstilinnimi", "pääkirjatilinnimi"]
 
 
 def sources(kind):
@@ -91,24 +92,31 @@ def heading(cell):
 
 def read(path):
     """Counts the rows of each (supplier, account name)."""
-    pairs = Counter()
+    pairs, total = Counter(), 0
     sheet = columns = None
     for title, row in rows(path):
         if title != sheet:
             sheet, columns = title, None
         if columns is None:
             headings = [heading(c) for c in row]
-            found = [next((i for i, h in enumerate(headings) if h in names), None) for names in (SUPPLIER, ACCOUNT)]
+            found = [next((headings.index(n) for n in names if n in headings), None) for names in (SUPPLIER, ACCOUNT)]
             if None not in found:
                 columns = found
             elif found[0] is not None and "lasktili" in headings and "tili" in headings:
                 # Lappeenranta has the number in "Lask.tili" and the name in "Tili".
                 columns = [found[0], headings.index("tili")]
             continue
-        if len(row) > max(columns):
+        # Some files end with a million rows that have only "0,00".
+        if len(row) > max(columns) and sum(map(bool, row)) > 1:
             supplier, account = (" ".join(row[i].split()) for i in columns)
+            # Hämeenlinna writes "43490 ICT-palvelut".
+            account = re.sub(r"^\d{3,}\s+", "", account)
+            total += 1
             if supplier and account:
                 pairs[supplier, account] += 1
+    # The names of private persons are often left empty, but not most of the rows.
+    if sum(pairs.values()) * 2 < total:
+        raise ValueError(f"{path.name}: most rows have no supplier or account")
     return pairs
 
 

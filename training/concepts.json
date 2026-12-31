@@ -94,7 +94,7 @@
         "account": "^sähkö( ja kaasu)?$"
       }
     ],
-    "local": "sähkö|energia|voima|verkko|(?<!\\w)el(?!\\w)"
+    "local": "sähkö|energia|(?<!työ)(?<!työn)voima|verkko|(?<!\\w)el(?!\\w)"
   },
   {
     "name": "heating",
@@ -110,7 +110,7 @@
         "account": "^lämmitys"
       }
     ],
-    "local": "lämpö|energia|voima|värme"
+    "local": "lämpö|energia|(?<!työ)(?<!työn)voima|värme"
   },
   {
     "name": "water",
@@ -220,7 +220,7 @@
     "items": ["työkaluja", "työtuoli", "porakone", "hylly"],
     "rules": [
       {
-        "account": "^(muu |pien)?kalusto\\b(?!.*(vain luettel|, luettel|irtaimistoluett|merk\\.irt|kalusto seurattava))|^työvälineet"
+        "account": "^(muu |pien)?kalusto\\b(?!.*(vain luettel|, luettel|irtaimisto(luett|rek|\\))|merk\\.irt|vuokra))(?!\\W*seurattava)|^työvälineet"
       }
     ],
     "sellers": ["Motonet", "Biltema", "IKEA", "IKH", "Etra Oy", "Würth Oy"]

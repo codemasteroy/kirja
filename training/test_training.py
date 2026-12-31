@@ -34,6 +34,14 @@ class Reading(unittest.TestCase):
         for encoding in ("utf-8-sig", "cp1252"):
             self.assertEqual(self.read(text.encode(encoding)), {("Väre Oy", "Sähkö"): 2})
 
+    def test_the_name_is_read_instead_of_the_number(self):
+        text = "Toimittaja;Toimittajan nimi;Tilin nimi\n77;Väre Oy;4349 Sähkö\n"
+        self.assertEqual(self.read(text.encode()), {("Väre Oy", "Sähkö"): 1})
+
+    def test_a_file_that_is_not_understood_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.read("Toimittaja;Tilin nimi;Summa\nVäre Oy;;1\nVäre Oy;;1\nVäre Oy;Vesi;1\n;;0,00\n".encode())
+
     def test_sources_are_pinned_and_open(self):
         for s in m.sources("purchases") + m.sources("names"):
             self.assertIn(s["licence"], ("CC-BY-4.0", "CC0-1.0"))
@@ -69,6 +77,7 @@ class Suppliers(unittest.TestCase):
                 "B": [["KOODI OY", "Toimistotarvikkeet", 1]],
                 "C": [["Yksin Oy", "ICT-palvelut", 5], ["Seka Oy", "ICT-palvelut", 1], ["Seka Oy", "Muut palvelut", 9]],
                 "D": [["Seka Oy", "Muut palvelut", 9], ["Kylän Vesi Oy", "Vesi", 1], ["Kuvaamo Oy", "Vesi", 1]],
+                "E": [["Etelän Työnvoima Oy", "Sähkö", 1]],
             }
         )
         self.assertEqual(votes, {"koodi": {"it": 0.5, "office": 0.5}, "kylän vesi": {"water": 1.0}})
@@ -86,6 +95,10 @@ class Suppliers(unittest.TestCase):
             ("Huolto Oy", "Kaluston rak. ja kunnossapitop", None),
             ("Tuoli Oy", "Kalusto, luetteloitava", None),
             ("Tuoli Oy", "Kalusto/ei luetteloitava", "equipment"),
+            ("Tuoli Oy", "Kalusto seurattava", None),
+            ("Tuoli Oy", "Kalusto (irtaimistorek) yli 800 €", None),
+            ("Tuoli Oy", "Kalusto- ja välinevuokrat", None),
+            ("Tuoli Oy", "Kalusto ei seurattava", "equipment"),
             ("Lomitus Oy", "Itsejärj. lomituksen korv.", None),
             ("Aine Oy", "Siivousaineet ja -välineet", None),
         ]:
@@ -93,8 +106,8 @@ class Suppliers(unittest.TestCase):
 
     def test_real_purchases_go_before_handwritten_sellers(self):
         self.concepts[0]["sellers"] = ["Kylän Vesi Oy", "Uusi Oy"]
-        votes = self.find({"A": [["Kylän Vesi Oy", "Vesi", 1]]})
-        self.assertEqual(votes, {"kylän vesi": {"water": 1.0}, "uusi": {self.concepts[0]["name"]: 1.0}})
+        purchases = {p: [["Kylän Vesi Oy", "Muut palvelut", 1]] for p in "ABC"}
+        self.assertEqual(self.find(purchases), {"uusi": {self.concepts[0]["name"]: 1.0}})
 
     def test_names_of_a_company_stay_in_one_split(self):
         self.assertEqual(g.split_of("fennia henki"), g.split_of("fennia"))
@@ -104,9 +117,10 @@ class Examples(unittest.TestCase):
     def test_a_varied_chart_has_the_answer(self):
         rng = random.Random(1)
         for _ in range(300):
-            chart, code = g.varied_chart(rng, ACCOUNTS, "8560", {"8560": ["Puhelin"]})
+            chart, code = g.varied_chart(rng, ACCOUNTS, "8560", {"8560": ["Puhelin"], "7410": ["Puhelin"]})
             names = {a["code"]: a["name"] for a in chart}
             self.assertEqual(len(names), len(chart))
+            self.assertEqual(len(set(names.values())), len(chart))
             self.assertIn(names[code], ("Puhelin", "Puhelinkulut"))
             self.assertEqual(sorted(names), [a["code"] for a in chart])
 
@@ -117,7 +131,8 @@ class Examples(unittest.TestCase):
         prompts = g.Prompts({**DUMP, "charts": [{"name": "Liikekirjuri", "accounts": accounts, "instructions": start}]})
         concepts = [{**c, "accounts": {"Liikekirjuri": c["accounts"].get("Liikekirjuri")}} for c in concepts]
         concepts = [c for c in concepts if c["name"] in ("it", "office")]
-        found = {f"myyjä{i} x": {"name": f"Myyjä{i} Oy", "votes": {"it": 0.75, "office": 0.25}} for i in range(100)}
+        votes = {"it": 0.75, "office": 0.25}
+        found = {f"myyjä{i} x": {"name": f"Myyjä{i} Oy", "publishers": 3, "votes": votes} for i in range(100)}
         made = [e["concept"] for split, e in g.examples(random.Random(1), found, concepts, prompts, 6, 200, 300)]
         self.assertAlmostEqual(made.count("it") / len(made), 0.75, delta=0.08)
 

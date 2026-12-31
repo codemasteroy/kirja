@@ -117,10 +117,12 @@ def suppliers(purchases, concepts, people, min_publishers, min_share):
             continue
         name = max(sorted(names[key]), key=lambda n: (names[key][n], not n.isupper()))
         found[key] = {"name": name, "votes": known, "publishers": len(by_publisher)}
-    # Sellers that small companies buy from and municipalities seldom do, written by hand.
+    # Sellers that small companies buy from and municipalities seldom do, written by hand. If there are
+    # enough purchases, they decide, also when they are too mixed to be used.
     for c in concepts:
         for name in c.get("sellers", []):
-            found.setdefault(key_of(name), {"name": name, "votes": {c["name"]: 1.0}, "publishers": 0})
+            if len(votes.get(key_of(name), ())) < min_publishers:
+                found[key_of(name)] = {"name": name, "votes": {c["name"]: 1.0}, "publishers": 0}
     return found
 
 
@@ -128,7 +130,7 @@ def split_of(key):
     """By the first word of the supplier, so that the test has only suppliers that the training doesn't,
     also when a company has many names."""
     first = key.split()[0]
-    group = key if first in COMMON_WORDS else first
+    group = "lassila" if key.startswith("l t ") else key if first in COMMON_WORDS else first
     part = int.from_bytes(hashlib.sha256(group.encode()).digest()[:4], "big") % 10
     return {0: "test", 1: "validation"}.get(part, "train")
 
@@ -161,6 +163,8 @@ def varied_chart(rng, accounts, answer, synonyms):
     chart, code = [], None
     for account, number in zip(kept, numbers):
         other = synonyms.get(account["code"])
+        # Two accounts with the same name would make the answer a guess.
+        other = [n for n in other or [] if n not in [a["name"] for a in chart]]
         name = rng.choice(other) if other and rng.random() < 0.5 else account["name"]
         chart.append({"code": str(number), "name": name})
         if account["code"] == answer:
@@ -209,7 +213,8 @@ def examples(rng, found, concepts, prompts, per_supplier, max_per_concept, min_p
             synonyms[chart][code] = [s for s in others if s in c["synonyms"]]
     for split in ("train", "validation", "test"):
         count = Counter()
-        keys = [k for k in found if split_of(k) == split]
+        # The handwritten ones only teach: in the test they would measure what their writer thinks.
+        keys = [k for k, s in found.items() if (split_of(k) if s["publishers"] else "train") == split]
         # In training, the rare concepts get more examples of each supplier. In the others, many of one
         # supplier would only measure how well that one is known.
         is_train = split == "train"

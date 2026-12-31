@@ -29,12 +29,12 @@ To see how a model does with the test examples, with the program the app uses:
 training/venv/bin/python training/score.py target/release/kirja-model MODEL.gguf
 ```
 
-The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 100 sellers of the test examples, each once:
+The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 99 sellers of the test examples, each once:
 
 | | |
 |---|---|
-| Right account | 47 of 100 |
-| Shown (confidence at least 90 %) | 21, of which 20 right |
+| Right account | 41 of 99 |
+| Shown (confidence at least 90 %) | 14, of which 11 right |
 
 The tests need no downloads: `cd training && python3 -m unittest test_training.py`
 
@@ -63,7 +63,8 @@ Only the text part is trained, so the file for photos doesn't change.
    with other numbers and names, so that the model reads the chart and doesn't learn numbers by heart.
 
 `sellers` in `concepts.json` are written by hand: companies that small businesses buy from and
-municipalities seldom do. If a seller is in the open data after all, the data is used. The housing companies among them are invented.
+municipalities seldom do. They are used only if fewer than three
+publishers have bought from them, and never in the test. The housing companies among them are invented.
 
 ## Licences and personal data
 
