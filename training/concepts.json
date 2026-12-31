@@ -1,0 +1,317 @@
+[
+  {
+    "name": "phone",
+    "accounts": {
+      "Liikekirjuri": "8560",
+      "Yhdistys": "7200",
+      "Vuokraustoiminta": "4200"
+    },
+    "synonyms": ["Puhelinkulut", "Puhelin ja internet", "Tietoliikenne"],
+    "items": ["puhelinliittymät", "mobiililaajakaista", "nettiliittymä", "puhelinlasku"],
+    "rules": [
+      {
+        "account": "^(telepalvelu|puhelin|tietoliikenne|jaettavat puhelin)"
+      },
+      {
+        "account": "^(muut )?(ict|atk|it-|posti- ja telepalvelu|tietotekn)",
+        "supplier": "\\b(elisa|telia|dna|moi mobiili|lounea|mpy|telekarelia|kaisanet|jnt|jakobstadsnejdens telefon|karjaan puhelin|blue lake)\\b"
+      }
+    ],
+    "sellers": ["Elisa Oyj", "Telia Finland Oyj", "DNA Oyj", "Moi Mobiili Oy", "Lounea Oy"]
+  },
+  {
+    "name": "waste",
+    "accounts": {
+      "AsuntoOy": "4500",
+      "Vuokraustoiminta": "4200"
+    },
+    "synonyms": ["Jätemaksut", "Jätehuoltokulut"],
+    "items": ["jäteastian tyhjennys", "sekajäte", "jätemaksu"],
+    "rules": [
+      {
+        "account": "^jätehuolto"
+      },
+      {
+        "account": "^(puhtaanapito|puht\\.pito)",
+        "supplier": "jäte|ympäristöhuolto|ympäristöpalvelu|\\b(remeo|lassila|l&t|kiertokaari|molok|kuusakoski|rosk)"
+      }
+    ],
+    "local": "jäte|ympäristöhuolto|avfall"
+  },
+  {
+    "name": "it",
+    "accounts": {
+      "Liikekirjuri": "7750",
+      "Yhdistys": "7200"
+    },
+    "synonyms": ["IT-kulut", "Atk-kulut ja ohjelmistot", "Ohjelmistot ja pilvipalvelut", "Tietotekniikka"],
+    "items": ["ohjelmistolisenssi", "pilvipalvelu", "käyttäjälisenssit", "ylläpitomaksu", "verkkotunnus"],
+    "rules": [
+      {
+        "account": "^(yleiset )?(muut )?(ict\\b|atk\\b|it\\b|tietotekn|tietotekniikka|tietojärjestelm|sovellus|ohjelma|ohjelmisto)"
+      }
+    ],
+    "sellers": ["Microsoft Ireland Operations Ltd", "Google Cloud EMEA Ltd", "Adobe Systems Software Ireland Ltd", "GitHub Inc", "Atlassian Pty Ltd", "Dropbox International", "Slack Technologies", "Zoom Communications", "OpenAI Ireland Ltd", "Louhi Net Oy", "Zoner Oy", "Hetzner Online GmbH", "UpCloud Oy", "JetBrains", "Canva"]
+  },
+  {
+    "name": "post",
+    "accounts": {
+      "Liikekirjuri": "8600"
+    },
+    "synonyms": ["Postikulut ja toimistotarvikkeet", "Toimistokulut"],
+    "items": ["postimerkit", "paketin lähetys", "kirjelähetykset", "kuriirikuljetus"],
+    "rules": [
+      {
+        "account": "^(posti- ja kuriiri|postipalvelu)"
+      }
+    ],
+    "sellers": ["Posti Oy", "Matkahuolto paketit", "DHL Express Finland Oy", "UPS Finland", "FedEx Express"]
+  },
+  {
+    "name": "office",
+    "accounts": {
+      "Liikekirjuri": "8600"
+    },
+    "synonyms": ["Postikulut ja toimistotarvikkeet", "Toimistokulut"],
+    "items": ["kopiopaperi", "kyniä ja kansioita", "mustekasetti", "toimistotarvikkeita"],
+    "rules": [
+      {
+        "account": "^toimisto(tarvikk|-? ?ja koulutarvik)"
+      }
+    ]
+  },
+  {
+    "name": "electricity",
+    "accounts": {
+      "Liikekirjuri": "7410",
+      "AsuntoOy": "4400",
+      "Vuokraustoiminta": "4100"
+    },
+    "synonyms": ["Sähkö", "Energiakulut", "Sähkö ja energia"],
+    "items": ["sähkönsiirto", "sähköenergia", "sähkölasku"],
+    "rules": [
+      {
+        "account": "^sähkö( ja kaasu)?$"
+      }
+    ],
+    "local": "sähkö|energia|(?<!työ)(?<!työn)voima|verkko|(?<!\\w)el(?!\\w)"
+  },
+  {
+    "name": "heating",
+    "accounts": {
+      "Liikekirjuri": "7410",
+      "AsuntoOy": "4200",
+      "Vuokraustoiminta": "4100"
+    },
+    "synonyms": ["Lämmityskulut", "Energiakulut"],
+    "items": ["kaukolämpö", "lämmitysöljy", "kaukolämpölasku"],
+    "rules": [
+      {
+        "account": "^lämmitys"
+      }
+    ],
+    "local": "lämpö|energia|(?<!työ)(?<!työn)voima|värme"
+  },
+  {
+    "name": "water",
+    "accounts": {
+      "Liikekirjuri": "7410",
+      "AsuntoOy": "4300",
+      "Vuokraustoiminta": "4100"
+    },
+    "synonyms": ["Vesimaksut", "Vesi ja viemäri"],
+    "items": ["vesi ja jätevesi", "vesilasku", "käyttövesi"],
+    "rules": [
+      {
+        "account": "^(vesi|vesi ja jätevesi)$"
+      },
+      {
+        "account": "^jätevesimaksu"
+      }
+    ],
+    "local": "vesi|vatten"
+  },
+  {
+    "name": "insurance",
+    "accounts": {
+      "Liikekirjuri": "8520",
+      "Yhdistys": "7400",
+      "AsuntoOy": "4600",
+      "Vuokraustoiminta": "4400"
+    },
+    "synonyms": ["Vakuutukset", "Vahinkovakuutukset"],
+    "items": ["vakuutusmaksu", "omaisuusvakuutus", "vastuuvakuutus"],
+    "rules": [
+      {
+        "account": "^vakuutukset"
+      }
+    ],
+    "sellers": ["LähiTapiola", "Fennia", "Pohjola Vakuutus Oy", "If Vahinkovakuutus Oyj", "Pohjantähti Vakuutus", "Turva", "Alandia Försäkring"]
+  },
+  {
+    "name": "bank",
+    "accounts": {
+      "Liikekirjuri": "8420",
+      "Yhdistys": "7300",
+      "AsuntoOy": "4950",
+      "Vuokraustoiminta": "7300"
+    },
+    "synonyms": ["Pankkikulut", "Pankin palvelumaksut"],
+    "items": ["palvelumaksu", "maksuliikennepalvelut", "tilinhoitomaksu"],
+    "rules": [
+      {
+        "account": "^rahoitus- ja pankkipalvelu"
+      }
+    ],
+    "sellers": ["Osuuspankki", "Nordea Bank Oyj", "Danske Bank A/S", "S-Pankki Oyj", "Aktia Pankki Oyj", "Säästöpankki", "POP Pankki", "Ålandsbanken", "Holvi Payment Services Oy", "Stripe Payments Europe", "Paytrail Oyj", "Zettle"]
+  },
+  {
+    "name": "premises",
+    "accounts": {
+      "Liikekirjuri": "7230",
+      "Yhdistys": "4200"
+    },
+    "synonyms": ["Vuokrat", "Toimitilakulut", "Tilavuokrat"],
+    "items": ["tilavuokra", "toimitilan vuokra", "varastotilan vuokra"],
+    "rules": [
+      {
+        "account": "^(rakennusten ja huoneistojen vuokrat|rakennusten vuokrat|huoneistojen vuokrat|toimintatilojen vuokrat|rak\\.?-? ?(ja|/) ?huoneistojen vuokr)"
+      }
+    ],
+    "sellers": ["Regus Finland Oy", "Technopolis Oyj", "Sponda Oy", "Newsec Toimitilat", "Pelican Self Storage", "Cityvarasto Oyj"]
+  },
+  {
+    "name": "travel",
+    "accounts": {
+      "Liikekirjuri": "7800",
+      "Yhdistys": "7500"
+    },
+    "synonyms": ["Matkakulut", "Matkustaminen ja majoitus"],
+    "items": ["matkaliput", "majoitus", "junalippu", "taksimatka"],
+    "rules": [
+      {
+        "account": "^(matkustus|majoitus|hotelli)",
+        "supplier": "\\b(taxi|taksi|vr|vr-yhtymä|finnair|norwegian|matkatoimisto|matkapalvelu|matkahuolto|viking line|tallink|silja|onnibus|hotel|hotels|hotelli|scandic|sokotel|omenahotelli)"
+      }
+    ],
+    "sellers": ["VR", "Finnair Oyj", "Norwegian Air Shuttle", "OnniBus", "Taksi Helsinki Oy", "Scandic Hotels", "Sokos Hotels", "Booking.com", "Viking Line Abp", "HSL", "Matkahuolto liput"]
+  },
+  {
+    "name": "marketing",
+    "accounts": {
+      "Liikekirjuri": "8000",
+      "Yhdistys": "7200"
+    },
+    "synonyms": ["Mainoskulut", "Markkinointikulut", "Mainonta"],
+    "items": ["lehti-ilmoitus", "esitteiden painatus", "mainoskampanja", "roll-up"],
+    "rules": [
+      {
+        "account": "^(painatu|markkinointi|ilmoitukset|mainos)"
+      }
+    ],
+    "sellers": ["Meta Platforms Ireland Ltd", "Google Ads", "LinkedIn Ireland", "Vistaprint", "Mailchimp", "Grano Oy"]
+  },
+  {
+    "name": "equipment",
+    "accounts": {
+      "Liikekirjuri": "7650"
+    },
+    "synonyms": ["Pienkalusto", "Työkalut ja pienhankinnat", "Kalusto ja työkalut"],
+    "items": ["työkaluja", "työtuoli", "porakone", "hylly"],
+    "rules": [
+      {
+        "account": "^(muu |pien)?kalusto\\b(?!.*(vain luettel|, luettel|irtaimisto(luett|rek|\\))|merk\\.irt|vuokra))(?!\\W*seurattava)|^työvälineet"
+      }
+    ],
+    "sellers": ["Motonet", "Biltema", "IKEA", "IKH", "Etra Oy", "Würth Oy"]
+  },
+  {
+    "name": "accounting",
+    "accounts": {
+      "Liikekirjuri": "8300",
+      "Yhdistys": "7100",
+      "AsuntoOy": "4000",
+      "Vuokraustoiminta": "7300"
+    },
+    "synonyms": ["Kirjanpito ja tilintarkastus", "Tilitoimistopalvelut", "Hallintopalvelut"],
+    "items": ["kirjanpitopalvelut", "tilintarkastus", "tilinpäätös"],
+    "rules": [
+      {
+        "account": "^(asiantuntija|toimisto- ja asiantunt|toimistopalvelu|taloushallinto|tilintarkastus)",
+        "supplier": "\\b(tilintarkastus|tilitoimisto|taloushallinto|talouspalvelu|kirjanpito|bdo|kpmg|ernst|pricewaterhousecoopers|pwc)"
+      }
+    ],
+    "sellers": ["Accountor Oy", "Rantalainen Oy", "Talenom Oyj", "Aallon Group Oyj", "PricewaterhouseCoopers Oy", "Ernst & Young Oy", "Grant Thornton Oy", "Administer Oyj"]
+  },
+  {
+    "name": "cleaning",
+    "accounts": {
+      "AsuntoOy": "4100"
+    },
+    "synonyms": ["Siivous ja kiinteistönhoito", "Kiinteistönhoito"],
+    "items": ["porrassiivous", "siivouspalvelu", "mattojen vaihto"],
+    "rules": [
+      {
+        "account": "^(puhtaanapito|puht\\.pito|siivouspalvelu|siivous ja puhtaanapito)",
+        "not_supplier": "pesula|pesu\\b|wash"
+      }
+    ],
+    "sellers": ["ISS Palvelut Oy", "SOL Palvelut Oy", "RTK-Palvelu Oy", "Lindström Oy"]
+  },
+  {
+    "name": "repairs",
+    "accounts": {
+      "AsuntoOy": "4900",
+      "Vuokraustoiminta": "4500"
+    },
+    "synonyms": ["Korjauskulut", "Korjaukset", "Huolto ja korjaukset"],
+    "items": ["putkikorjaus", "maalaustyö", "sähkötyöt", "lukon vaihto"],
+    "rules": [
+      {
+        "account": "^(rak|alueiden).*(kunn|k\\.pito)|^rakennus(materiaali| ?- ja korjausmateriaali)"
+      }
+    ]
+  },
+  {
+    "name": "membership",
+    "accounts": {
+      "Yhdistys": "7400"
+    },
+    "synonyms": ["Jäsenmaksut"],
+    "items": ["jäsenmaksu", "vuosijäsenmaksu"],
+    "rules": [
+      {
+        "account": "^jäsenmaksut"
+      }
+    ]
+  },
+  {
+    "name": "food",
+    "accounts": {
+      "Yhdistys": "4100"
+    },
+    "synonyms": ["Tarjoilukulut", "Tarjoilut"],
+    "items": ["kahvitarjoilu", "elintarvikkeita", "leivonnaisia"],
+    "rules": [
+      {
+        "account": "^elintarvikkeet"
+      }
+    ],
+    "sellers": ["K-Citymarket", "Prisma", "Lidl Suomi", "Kespro", "Wihuri Metro-tukku"]
+  },
+  {
+    "name": "charge",
+    "accounts": {
+      "Vuokraustoiminta": "4000"
+    },
+    "synonyms": ["Vastikkeet", "Yhtiövastike"],
+    "items": ["hoitovastike", "yhtiövastike"],
+    "rules": [
+      {
+        "account": "^(hoitovastik|vastikkeet)",
+        "supplier": "\\b(as|asunto|kiinteistö|koy)\\b"
+      }
+    ],
+    "sellers": ["As Oy Esimerkin Rauha", "Asunto Oy Kuvitelman Koivu", "As. Oy Mallikatu 1", "Asunto Oy Keksitty Ranta", "As Oy Esimerkkipiha", "Asunto-osakeyhtiö Mallila", "As Oy Kuvitteellinen Kulma", "Asunto Oy Satumetsä"]
+  }
+]

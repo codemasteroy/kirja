@@ -49,7 +49,7 @@ Each of these directories, and the root, also has a `CLAUDE.md` that only import
 | `kirja-storage` | SQLite `.kirja` vault, migrations, immutability triggers, SHA-256 receipt vault, `verify_integrity` | `kirja-core`, `kirja-capture`, `kirja-templates` |
 | `kirja-import` | Legacy Tappio `.tlk` parser (`WINDOWS_1252`) & ISO 20022 `CAMT.053` XML parser | `kirja-core` |
 | `kirja-reports` | Report calculators (*Päiväkirja*, *Pääkirja*, *Tuloslaskelma*, *Tase*, *ALV-laskelma*) & embedded Typst PDF engine, travel claims | `kirja-core`, `kirja-capture`, `kirja-storage` |
-| `kirja-suggest` | Account suggestions from a language model on the user's computer: verified download, helper process, what is asked | `kirja-core` |
+| `kirja-suggest` | Account suggestions from a language model on the user's computer: verified download, helper process, what is asked | `kirja-core` (tests and examples also `kirja-storage` and `kirja-templates`) |
 | `kirja-mcp` | Local `stdio` Model Context Protocol (MCP) server for read-only audit/reporting & mutable staging drafts | `kirja-core`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports` |
 | `kirja-cli` | Command-line interface (`kirja`) including `draft` and `mcp` subcommands | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp` |
 | `src-tauri` | Tauri v2 desktop application, keyboard-first UI (`F8` drafts, `F10` settings & MCP), & headless `kirja-desktop mcp` | `kirja-core`, `kirja-capture`, `kirja-templates`, `kirja-storage`, `kirja-import`, `kirja-reports`, `kirja-mcp`, `kirja-suggest` |

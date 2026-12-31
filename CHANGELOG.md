@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-31
+
+### Added
+- **Training Data for Account Suggestions:** The new folder `training` is for developers. It makes examples from the purchase invoices that 60 Finnish municipalities and other public bodies publish as open data, fine-tunes the language model with them in Google Cloud, and scores a model with sellers it hasn't seen. Real ledgers are never used for training. The app and its model are the same as before (#290).
+
 ## [0.29.1] - 2026-12-31
 
 ### Changed
