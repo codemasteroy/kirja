@@ -1,0 +1,74 @@
+# Training data for account suggestions
+
+Draft for stage 6 of [#290](https://github.com/codemasteroy/kirja/issues/290). It makes examples for
+fine-tuning the model that suggests the expense account of a purchase. It doesn't train anything.
+
+The examples come from the purchase invoices that Finnish municipalities publish as open data. They tell
+the seller and the account a bookkeeper chose. **Real kirja ledgers are never used here.** They are only for
+measuring, see [`model-helper/README.md`](../model-helper/README.md).
+
+## Making the examples
+
+```bash
+python3 -m venv training/venv && training/venv/bin/pip install -r training/requirements.txt
+mkdir -p training/data
+cargo run -p kirja-suggest --example charts > training/data/charts.json
+training/venv/bin/python training/generate.py
+```
+
+It downloads about 300 MB to `training/data`, which is not committed. The same seed gives the same examples.
+
+| File in `data/examples` | |
+|---|---|
+| `train.jsonl`, `validation.jsonl`, `test.jsonl` | Chat messages with the prompt of the app. A seller is only in one of them |
+| `review.csv` | A sample of sellers for an accountant to check |
+
+To see how a model does with the test examples, with the program the app uses:
+
+```bash
+training/venv/bin/python training/score.py target/release/kirja-model MODEL.gguf
+```
+
+The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 66 sellers of the test examples, each once:
+
+| | |
+|---|---|
+| Right account | 28 of 66 |
+| Shown (confidence at least 90 %) | 14, of which 13 right |
+
+The tests need no downloads: `cd training && python3 -m unittest test_training.py`
+
+## How it works
+
+1. `municipal.py` downloads the files in `sources.json`, checks their SHA-256 and reads the sellers and
+   the names of the accounts.
+2. `concepts.json` tells which of kirja's accounts a municipal account means, such as *Lämmitys* → 7410 in
+   Liikekirjuri and 4200 in AsuntoOy. **This is the file for an accountant to check.** Accounts without a
+   clear match, such as *Muut palvelut*, are left out.
+3. Each publisher has one vote for a seller. If they book it in different ways, the examples do too, so
+   that the model learns to be less sure of it.
+4. `generate.py` writes the seller as on bank statements and receipts. Half of the examples have a chart
+   with other numbers and names, so that the model reads the chart and doesn't learn numbers by heart.
+
+`sellers` in `concepts.json` are written by hand: companies that small businesses buy from and
+municipalities seldom do. The housing companies among them are invented.
+
+## Licences and personal data
+
+- All files are CC BY 4.0 or CC0 in the portal. Files without a licence, or with a share-alike or
+  non-commercial one, are not used. A published model or data set must credit the publishers in
+  `sources.json` and say that the data was changed.
+- The licences don't cover personal data. Only companies and associations are used. Sole traders, Ky and Ay
+  are left out, and so are companies whose name has the name of a person, found with the open name
+  statistics of the Digital and Population Data Services Agency. Some names can still get through.
+- The downloaded files have more than that. Don't share them or commit them.
+
+## Known limits
+
+- The test has few sellers: only those that at least three publishers have bought from, or a local utility
+  whose name tells what it sells. More years of the same data would add some.
+- Municipalities don't buy like small companies. Good results here don't prove good results with a real
+  ledger.
+- There are no examples for fuel, training, health care, wages, taxes or purchases from abroad, because
+  the right account isn't clear from the municipal one.
+- The words after the seller's name, such as *sähkönsiirto*, are invented.

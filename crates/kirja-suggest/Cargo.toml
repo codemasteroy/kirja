@@ -27,5 +27,6 @@ ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
 kirja-storage.workspace = true
+kirja-templates.workspace = true
 rust_decimal.workspace = true
 tempfile.workspace = true
