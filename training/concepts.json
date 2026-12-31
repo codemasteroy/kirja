@@ -48,7 +48,7 @@
     "items": ["ohjelmistolisenssi", "pilvipalvelu", "käyttäjälisenssit", "ylläpitomaksu", "verkkotunnus"],
     "rules": [
       {
-        "account": "^(yleiset )?(muut )?(ict|atk|it|tietotekn|tietotekniikka|tietojärjestelm|sovellus|ohjelma|ohjelmisto)"
+        "account": "^(yleiset )?(muut )?(ict\\b|atk\\b|it\\b|tietotekn|tietotekniikka|tietojärjestelm|sovellus|ohjelma|ohjelmisto)"
       }
     ],
     "sellers": ["Microsoft Ireland Operations Ltd", "Google Cloud EMEA Ltd", "Adobe Systems Software Ireland Ltd", "GitHub Inc", "Atlassian Pty Ltd", "Dropbox International", "Slack Technologies", "Zoom Communications", "OpenAI Ireland Ltd", "Louhi Net Oy", "Zoner Oy", "Hetzner Online GmbH", "UpCloud Oy", "JetBrains", "Canva"]
@@ -220,7 +220,7 @@
     "items": ["työkaluja", "työtuoli", "porakone", "hylly"],
     "rules": [
       {
-        "account": "^(kalusto|muu kalusto|pienkalusto|työvälineet)"
+        "account": "^(muu |pien)?kalusto\\b(?!.*(vain luettel|, luettel|irtaimistoluett|merk\\.irt|kalusto seurattava))|^työvälineet"
       }
     ],
     "sellers": ["Motonet", "Biltema", "IKEA", "IKH", "Etra Oy", "Würth Oy"]
@@ -252,7 +252,7 @@
     "items": ["porrassiivous", "siivouspalvelu", "mattojen vaihto"],
     "rules": [
       {
-        "account": "^(puhtaanapito|puht\\.pito|siivous(?!-))",
+        "account": "^(puhtaanapito|puht\\.pito|siivouspalvelu|siivous ja puhtaanapito)",
         "not_supplier": "pesula|pesu\\b|wash"
       }
     ],

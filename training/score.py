@@ -59,13 +59,16 @@ def main():
             "choices": [line.split()[0] for line in lines if line],
         }
         with subprocess.Popen(
-            [args.helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+            [args.helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8"
         ) as process:
             ready = ask(process, start)
             if ready != "Ready":
                 raise SystemExit(f"the model did not start: {ready}")
             for text, e in asked:
-                answer = ask(process, {"Choose": QUESTION.strip() + " " + text})["Choice"]
+                reply = ask(process, {"Choose": QUESTION.strip() + " " + text})
+                if "Choice" not in reply:
+                    raise SystemExit(f"no answer to {text}: {reply}")
+                answer = reply["Choice"]
                 right = e["messages"][1]["content"].removeprefix("Tili: ")
                 answers.append((e["concept"], answer["choice"] == right, answer["confidence"]))
                 if args.details:

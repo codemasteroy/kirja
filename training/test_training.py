@@ -56,7 +56,8 @@ class Suppliers(unittest.TestCase):
     def test_names_of_people_are_left_out(self):
         for name in ("Matti Meikäläinen", "Tmi Koodi Oy", "Koodi Ky", "Yksityinen elinkeinonharjoittaja", "*** Oy"):
             self.assertFalse(g.is_company(name), name)
-        for name in ("Taksi Matti Meikäläinen Oy", "MEIKÄLÄINEN MATTI OY", "Kuljetus M. Meikäläinen Oy"):
+        for name in ("Taksi Matti Meikäläinen Oy", "MEIKÄLÄINEN MATTI OY", "Kuljetus M. Meikäläinen Oy",
+                     "Meikäläinen M. Oy", "Meikäläinen M J Oy", "Matti J Meikäläinen Oy"):
             self.assertTrue(self.people.is_in(name), name)
         for name in ("Elisa Oyj", "Helen Oy", "K Meikäläinen-tuote Oy"):
             self.assertFalse(self.people.is_in(name), name)
@@ -82,8 +83,18 @@ class Suppliers(unittest.TestCase):
             ("Scandic Hotels Oy", "Majoitus- ja ravitsemispalvelut", "travel"),
             ("Ravintola Oy", "Majoitus- ja ravitsemispalvelut", None),
             ("Koodi Oy", "Muut palvelut", None),
+            ("Huolto Oy", "Kaluston rak. ja kunnossapitop", None),
+            ("Tuoli Oy", "Kalusto, luetteloitava", None),
+            ("Tuoli Oy", "Kalusto/ei luetteloitava", "equipment"),
+            ("Lomitus Oy", "Itsejärj. lomituksen korv.", None),
+            ("Aine Oy", "Siivousaineet ja -välineet", None),
         ]:
             self.assertEqual(g.concept_of(self.concepts, supplier, account), concept, (supplier, account))
+
+    def test_real_purchases_go_before_handwritten_sellers(self):
+        self.concepts[0]["sellers"] = ["Kylän Vesi Oy", "Uusi Oy"]
+        votes = self.find({"A": [["Kylän Vesi Oy", "Vesi", 1]]})
+        self.assertEqual(votes, {"kylän vesi": {"water": 1.0}, "uusi": {self.concepts[0]["name"]: 1.0}})
 
     def test_names_of_a_company_stay_in_one_split(self):
         self.assertEqual(g.split_of("fennia henki"), g.split_of("fennia"))
@@ -98,6 +109,17 @@ class Examples(unittest.TestCase):
             self.assertEqual(len(names), len(chart))
             self.assertIn(names[code], ("Puhelin", "Puhelinkulut"))
             self.assertEqual(sorted(names), [a["code"] for a in chart])
+
+    def test_a_full_concept_does_not_change_the_shares(self):
+        concepts = g.load_concepts()
+        accounts = [{"code": code, "name": code} for code in ("7750", "8600")]
+        start = START + "7750 7750\n8600 8600\n\n"
+        prompts = g.Prompts({**DUMP, "charts": [{"name": "Liikekirjuri", "accounts": accounts, "instructions": start}]})
+        concepts = [{**c, "accounts": {"Liikekirjuri": c["accounts"].get("Liikekirjuri")}} for c in concepts]
+        concepts = [c for c in concepts if c["name"] in ("it", "office")]
+        found = {f"myyjä{i} x": {"name": f"Myyjä{i} Oy", "votes": {"it": 0.75, "office": 0.25}} for i in range(100)}
+        made = [e["concept"] for split, e in g.examples(random.Random(1), found, concepts, prompts, 6, 200, 300)]
+        self.assertAlmostEqual(made.count("it") / len(made), 0.75, delta=0.08)
 
     def test_prompts_are_the_app_s(self):
         prompts = g.Prompts(DUMP)

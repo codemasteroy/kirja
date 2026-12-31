@@ -29,11 +29,11 @@ To see how a model does with the test examples, with the program the app uses:
 training/venv/bin/python training/score.py target/release/kirja-model MODEL.gguf
 ```
 
-The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 66 sellers of the test examples, each once:
+The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 60 sellers of the test examples, each once:
 
 | | |
 |---|---|
-| Right account | 28 of 66 |
+| Right account | 32 of 60 |
 | Shown (confidence at least 90 %) | 14, of which 13 right |
 
 The tests need no downloads: `cd training && python3 -m unittest test_training.py`
@@ -51,7 +51,7 @@ The tests need no downloads: `cd training && python3 -m unittest test_training.p
    with other numbers and names, so that the model reads the chart and doesn't learn numbers by heart.
 
 `sellers` in `concepts.json` are written by hand: companies that small businesses buy from and
-municipalities seldom do. The housing companies among them are invented.
+municipalities seldom do. If a seller is in the open data after all, the data is used. The housing companies among them are invented.
 
 ## Licences and personal data
 
@@ -59,13 +59,14 @@ municipalities seldom do. The housing companies among them are invented.
   non-commercial one, are not used. A published model or data set must credit the publishers in
   `sources.json` and say that the data was changed.
 - The licences don't cover personal data. Only companies and associations are used. Sole traders, Ky and Ay
-  are left out, and so are companies whose name has the name of a person, found with the open name
-  statistics of the Digital and Population Data Services Agency. Some names can still get through.
+  are left out, and so are companies whose name has the full name of a person, or a surname and
+  initials, found with the open name statistics of the Digital and Population Data Services Agency.
+  Companies with only a surname, such as *Rantalainen Oy*, are kept. Decide on them before publishing.
 - The downloaded files have more than that. Don't share them or commit them.
 
 ## Known limits
 
-- The test has few sellers: only those that at least three publishers have bought from, or a local utility
+- The test has few sellers, so its result changes by several points when they are drawn again: only those that at least three publishers have bought from, or a local utility
   whose name tells what it sells. More years of the same data would add some.
 - Municipalities don't buy like small companies. Good results here don't prove good results with a real
   ledger.

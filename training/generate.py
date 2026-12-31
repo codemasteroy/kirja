@@ -42,8 +42,15 @@ class People:
         self.first, self.last = first, last
 
     def is_in(self, name):
-        words = re.findall(r"[^\W\d_]+", FORM.sub(" ", name).lower())
-        for a, b in zip(words, words[1:]):
+        name = FORM.sub(" ", name)
+        # The last word and one or two initials: `Meikäläinen M. J.`
+        end = re.search(r"([^\W\d_]{2,})((?:\s+[^\W\d_]\b\.?){1,2})\s*$", name)
+        if end and end[1].lower() in self.last:
+            return True
+        words = re.findall(r"[^\W\d_]+", name.lower())
+        # Without an initial in the middle: `Matti J Meikäläinen`.
+        whole = [w for w in words if len(w) > 1]
+        for a, b in [*zip(words, words[1:]), *zip(whole, whole[1:])]:
             if a in self.first and b in self.last or a in self.last and b in self.first:
                 return True
             # An initial: `E. Meikäläinen`. "K" alone is common in the names of shops.
@@ -113,7 +120,7 @@ def suppliers(purchases, concepts, people, min_publishers, min_share):
     # Sellers that small companies buy from and municipalities seldom do, written by hand.
     for c in concepts:
         for name in c.get("sellers", []):
-            found[key_of(name)] = {"name": name, "votes": {c["name"]: 1.0}, "publishers": 0}
+            found.setdefault(key_of(name), {"name": name, "votes": {c["name"]: 1.0}, "publishers": 0})
     return found
 
 
@@ -194,13 +201,12 @@ def check_concepts(concepts, charts):
 
 def examples(rng, found, concepts, prompts, per_supplier, max_per_concept, min_per_concept):
     by_name = {c["name"]: c for c in concepts}
-    synonyms = {chart: defaultdict(list) for chart in prompts.charts}
-    users = {chart: Counter(c["accounts"].get(chart) for c in concepts) for chart in prompts.charts}
+    synonyms = {chart: {} for chart in prompts.charts}
     for c in concepts:
         for chart, code in c["accounts"].items():
-            # "Sähkö" is not a name for an account that has the water too.
-            if users[chart][code] == 1:
-                synonyms[chart][code] += c["synonyms"]
+            # Only names that suit all of the account: "Sähkö" is not one if it has the water too.
+            others = synonyms[chart].get(code, c["synonyms"])
+            synonyms[chart][code] = [s for s in others if s in c["synonyms"]]
     for split in ("train", "validation", "test"):
         count = Counter()
         keys = [k for k in found if split_of(k) == split]
@@ -213,10 +219,13 @@ def examples(rng, found, concepts, prompts, per_supplier, max_per_concept, min_p
             for key in keys:
                 supplier = found[key]
                 votes = supplier["votes"]
-                concept = by_name[rng.choices(list(votes), list(votes.values()))[0]]
-                if count[concept["name"]] >= limit:
+                # The limit is for the main concept of the supplier. If it were for the one drawn, a
+                # full concept would leave only the other answers of its suppliers.
+                main = max(votes, key=votes.get)
+                if count[main] >= limit:
                     continue
-                count[concept["name"]] += 1
+                count[main] += 1
+                concept = by_name[rng.choices(list(votes), list(votes.values()))[0]]
                 chart_name = rng.choice(sorted(concept["accounts"]))
                 chart, code = prompts.charts[chart_name], concept["accounts"][chart_name]
                 is_varied = rng.random() < 0.5
@@ -245,7 +254,7 @@ def write_review(path, rng, found, concepts, size):
     for key, s in found.items():
         by_concept[max(s["votes"], key=s["votes"].get)].append(s)
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
-        out = csv.writer(f, delimiter=";")
+        out = csv.writer(f, delimiter=";", quoting=csv.QUOTE_ALL)
         charts = sorted({chart for c in concepts for chart in c["accounts"]})
         out.writerow(["Myyjä", "Laji", "Osuus %", "Julkaisijoita", *charts, "Oikein (k/e)", "Huomautus"])
         for c in concepts:

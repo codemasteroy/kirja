@@ -524,7 +524,7 @@
     {
       "publisher": "Digi- ja väestötietovirasto",
       "title": "Etunimitilasto 2026-08-04",
-      "dataset": "https://avoindata.suomi.fi/data/dataset/none",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/57282ad6-3ab1-48fb-983a-8aba5ff8d29a",
       "licence": "CC-BY-4.0",
       "file": "etunimet.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/57282ad6-3ab1-48fb-983a-8aba5ff8d29a/resource/08c89936-a230-42e9-a9fc-288632e234f5/download/etunimitilasto-2026-08-04-dvv.xlsx",
@@ -533,7 +533,7 @@
     {
       "publisher": "Digi- ja väestötietovirasto",
       "title": "Sukunimitilasto 2026-08-04",
-      "dataset": "https://avoindata.suomi.fi/data/dataset/none",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/57282ad6-3ab1-48fb-983a-8aba5ff8d29a",
       "licence": "CC-BY-4.0",
       "file": "sukunimet.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/57282ad6-3ab1-48fb-983a-8aba5ff8d29a/resource/26c2d0fc-c27d-4c8a-b646-95155f9b6e59/download/sukunimitilasto-2026-08-04-dvv.xlsx",
