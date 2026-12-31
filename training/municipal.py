@@ -11,14 +11,14 @@ import json
 import re
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FILES = HERE / "data" / "municipal"
 CACHE = HERE / "data" / "pairs.json"
-MAX_BYTES = 80_000_000
+MAX_BYTES = 120_000_000
 WORKERS = 4
 
 SUPPLIER = {"toimittaja", "toimittajanimi", "toimittajannimi"}
@@ -43,7 +43,7 @@ def fetch(source):
     path = path_of(source)
     if not path.exists():
         part = path.with_name(path.name + ".part")
-        command = ["curl", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "-m", "300"]
+        command = ["curl", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "-m", "420"]
         command += ["--max-filesize", str(MAX_BYTES), "-o", str(part), "--", source["url"]]
         done = subprocess.run(command, capture_output=True, text=True)
         if done.returncode:
@@ -113,8 +113,7 @@ def read(path):
 
 
 def read_source(source):
-    pairs = read(path_of(source))
-    return source["publisher"], [[s, a, n] for (s, a), n in sorted(pairs.items())]
+    return source, read(path_of(source))
 
 
 def names(source, least=20):
@@ -139,11 +138,14 @@ def load():
     listed = sorted(sources("purchases"), key=lambda s: -path_of(s).stat().st_size)
     with ProcessPoolExecutor(WORKERS) as pool:
         name_lists = pool.map(names, sources("names"))
-        pairs = dict(sorted(pool.map(read_source, listed)))
+        # The years of a publisher together, so that it still has one vote for a supplier.
+        by_publisher = defaultdict(Counter)
+        for source, found in pool.map(read_source, listed):
+            if not found:
+                sys.exit(f"no purchases were found in {source['file']}")
+            by_publisher[source["publisher"]].update(found)
         first, last = name_lists
-    empty = [p for p, found in pairs.items() if not found]
-    if empty:
-        sys.exit(f"no purchases were found in the files of {', '.join(empty)}")
+    pairs = {p: [[s, a, n] for (s, a), n in sorted(found.items())] for p, found in sorted(by_publisher.items())}
     kept = {"key": key, "pairs": pairs, "first": sorted(first), "last": sorted(last)}
     CACHE.write_text(json.dumps(kept, ensure_ascii=False), "utf-8")
     return pairs, first, last

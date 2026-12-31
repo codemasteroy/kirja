@@ -1,7 +1,7 @@
 # Training data for account suggestions
 
 Draft for stage 6 of [#290](https://github.com/codemasteroy/kirja/issues/290). It makes examples for
-fine-tuning the model that suggests the expense account of a purchase. It doesn't train anything.
+fine-tuning the model that suggests the expense account of a purchase, and trains it in Vertex AI.
 
 The examples come from the purchase invoices that Finnish municipalities publish as open data. They tell
 the seller and the account a bookkeeper chose. **Real kirja ledgers are never used here.** They are only for
@@ -16,7 +16,7 @@ cargo run -p kirja-suggest --example charts > training/data/charts.json
 training/venv/bin/python training/generate.py
 ```
 
-It downloads about 300 MB to `training/data`, which is not committed. The same seed gives the same examples.
+It downloads about 2.4 GB to `training/data`, which is not committed. The same seed gives the same examples.
 
 | File in `data/examples` | |
 |---|---|
@@ -29,14 +29,26 @@ To see how a model does with the test examples, with the program the app uses:
 training/venv/bin/python training/score.py target/release/kirja-model MODEL.gguf
 ```
 
-The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 60 sellers of the test examples, each once:
+The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 100 sellers of the test examples, each once:
 
 | | |
 |---|---|
-| Right account | 32 of 60 |
-| Shown (confidence at least 90 %) | 14, of which 13 right |
+| Right account | 47 of 100 |
+| Shown (confidence at least 90 %) | 21, of which 20 right |
 
 The tests need no downloads: `cd training && python3 -m unittest test_training.py`
+
+## Training
+
+```bash
+training/vertex.sh PROJECT NAME
+```
+
+It runs `train.py` in Google's Vertex AI, on one NVIDIA L4 in the Netherlands, and **costs money**: about 1
+to 1.60 dollars an hour. The job is stopped after 4 hours. The result is a file for `kirja-model`, quantized
+the same way as the model kirja uses now. The base is Google's unquantized version of that model (Apache 2.0).
+
+Only the text part is trained, so the file for photos doesn't change.
 
 ## How it works
 
@@ -61,13 +73,13 @@ municipalities seldom do. If a seller is in the open data after all, the data is
 - The licences don't cover personal data. Only companies and associations are used. Sole traders, Ky and Ay
   are left out, and so are companies whose name has the full name of a person, or a surname and
   initials, found with the open name statistics of the Digital and Population Data Services Agency.
-  Companies with only a surname, such as *Rantalainen Oy*, are kept. Decide on them before publishing.
+  Companies with only a surname, such as *Rantalainen Oy*, are kept.
 - The downloaded files have more than that. Don't share them or commit them.
 
 ## Known limits
 
 - The test has few sellers, so its result changes by several points when they are drawn again: only those that at least three publishers have bought from, or a local utility
-  whose name tells what it sells. More years of the same data would add some.
+  whose name tells what it sells.
 - Municipalities don't buy like small companies. Good results here don't prove good results with a real
   ledger.
 - There are no examples for fuel, training, health care, wages, taxes or purchases from abroad, because

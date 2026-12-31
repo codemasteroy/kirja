@@ -5,17 +5,27 @@
       "title": "Akaan kaupungin ostolaskut 1-6/2026",
       "dataset": "https://avoindata.suomi.fi/data/dataset/akaan-kaupungin-ostolaskut-1-6-2026",
       "licence": "CC-BY-4.0",
-      "file": "akaa.xlsx",
+      "file": "akaa-af15f202.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/4c7b236c-9b49-4f0c-b51d-c22f320723e1/resource/4c96fad0-1e6d-441c-b60a-d31b301eb9bb/download/ostolaskujulkaisu_1_6_2026.xlsx",
       "sha256": "d938a20158e2dd3914a3941f7d86e72ff433149dafd45005d75b3d2696476fa5",
       "credit": "Datan on tuottanut Akaan kaupunki"
     },
     {
       "publisher": "Alajärven kaupunki",
+      "title": "Alajärven kaupungin ostolaskudata 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/alajarven-kaupungin-ostolaskudata-2024",
+      "licence": "CC-BY-4.0",
+      "file": "alajarven-kaupunki-9f44b979.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/e441f6f1-9705-4c2e-b9af-bee2f7a03ae2/resource/fe55b0bb-51f8-423c-9b8c-263af8d3ff3a/download/alajarvi-ostolaskut-2024.xlsx",
+      "sha256": "c7d19ad68f8a527551b8492686afd30b69ac71ad1031480d0b37ab1073facd0f",
+      "credit": "Datan on tuottanut Alajärven kaupunki"
+    },
+    {
+      "publisher": "Alajärven kaupunki",
       "title": "Alajärven kaupungin ostolaskudata 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/alajarven-kaupungin-ostolaskudata-2025",
       "licence": "CC-BY-4.0",
-      "file": "alajärven_kaupunki.csv",
+      "file": "alajarven-kaupunki-df2d1fff.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/f4c53020-713f-49db-bcd9-1eda3971ba13/resource/5964313b-ecb8-4a36-b155-8fd01bd5d3fc/download/alajarvi-ostolaskut-2025.csv",
       "sha256": "493a8b3c25d485ebf24dc6e9f74b811691d97a3ed82d16aa18f75d10f16135a1"
     },
@@ -24,7 +34,7 @@
       "title": "Alavieskan kunnan avoin ostolaskudata 2024",
       "dataset": "https://avoindata.suomi.fi/data/dataset/alavieskan-kunnan-avoin-ostolaskudata-2024",
       "licence": "CC-BY-4.0",
-      "file": "alavieskan_kunta.csv",
+      "file": "alavieskan-kunta-5878cd76.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/0d254924-7f48-4c4e-911d-5f2b2ebdb19f/resource/c013fcca-9c7d-41d2-8d10-b563cb6186af/download/ostolaskudata-2024.csv",
       "sha256": "a5364176fe799b41f8420e21c0558c31a115b9377b6a2b7b684494d82fa0a4d3"
     },
@@ -33,7 +43,7 @@
       "title": "Alavuden kaupungin ostolaskut 2023",
       "dataset": "https://avoindata.suomi.fi/data/dataset/alavuden-kaupungin-ostolaskut-2023",
       "licence": "CC-BY-4.0",
-      "file": "alavuden_kaupunki.xlsx",
+      "file": "alavuden-kaupunki-1bf1a6eb.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/0c9ab6c4-ddb4-404b-8df3-05618688f953/resource/ec83f076-4a6c-4816-986b-065923d1d431/download/alavus_ostolaskut2023.xlsx",
       "sha256": "df3ef7ff541bc28e645076568a47f992ea088233896dd92da16d1b0f9a830538"
     },
@@ -42,7 +52,70 @@
       "title": "Espoon kaupungin ostot",
       "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
       "licence": "CC-BY-4.0",
-      "file": "espoon_kaupungin_konsernihallinto.xlsx",
+      "file": "espoon-kaupungin-konsernihalli-24269bf6.xlsx",
+      "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Espoo_kaupungin_ostolaskut_2016.xlsx",
+      "sha256": "f6f8d07e8aeb0f35a51f18eb1e7c645ad0142d5d43cecbc5df9fd28ad7c268b4"
+    },
+    {
+      "publisher": "Espoon kaupungin konsernihallinto",
+      "title": "Espoon kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "espoon-kaupungin-konsernihalli-ed10c6a5.xlsx",
+      "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Espoo_kaupungin_ostolaskut_2017.xlsx",
+      "sha256": "9b82913c5ec1b10fe77a9e97929f674e57866a2b5ad73664e9ac621a402e7ffc"
+    },
+    {
+      "publisher": "Espoon kaupungin konsernihallinto",
+      "title": "Espoon kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "espoon-kaupungin-konsernihalli-f610b31b.xlsx",
+      "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Espoo_kaupungin_ostolaskut__2012.xlsx",
+      "sha256": "63ba57a2b574c55da430ee1a022fff566e9b60df4115da5408d1c86267092830"
+    },
+    {
+      "publisher": "Espoon kaupungin konsernihallinto",
+      "title": "Espoon kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "espoon-kaupungin-konsernihalli-167c0d03.xlsx",
+      "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Espoo_kaupungin_ostolaskut__2013.xlsx",
+      "sha256": "8e2224eed709394130fc8367dffd74900009f3d21ee27e56156a4c1ef0509516"
+    },
+    {
+      "publisher": "Espoon kaupungin konsernihallinto",
+      "title": "Espoon kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "espoon-kaupungin-konsernihalli-8485b815.xlsx",
+      "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Espoo_kaupungin_ostolaskut__2014.xlsx",
+      "sha256": "b6ea8d613dd93c7f32662b73102c3117bac56b43f5b15e2a0dc024c49b4816a8"
+    },
+    {
+      "publisher": "Espoon kaupungin konsernihallinto",
+      "title": "Espoon kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "espoon-kaupungin-konsernihalli-056f047b.xlsx",
+      "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Espoo_kaupungin_ostolaskut__2015.xlsx",
+      "sha256": "cbd6cb48e8042fea84a44e0bff4afbe2cc06e5431a9e315e0cf26446d6b92705"
+    },
+    {
+      "publisher": "Espoon kaupungin konsernihallinto",
+      "title": "Espoon kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "espoon-kaupungin-konsernihalli-60367bd7.xlsx",
+      "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Ostolaskudata_2024.xlsx",
+      "sha256": "8d691ac3964ac242d7432a2345dd3ee2ae61abecc2deca74f62fec9db83e7bc6"
+    },
+    {
+      "publisher": "Espoon kaupungin konsernihallinto",
+      "title": "Espoon kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/espoon-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "espoon-kaupungin-konsernihalli-f6286d29.xlsx",
       "url": "https://stakohaavoindata.azurewebsites.net/avoindata/Ostolaskudata_2025.xlsx",
       "sha256": "ab802871234e82215b3faf4d34827d22d2132014dc39bcae132b6a2b4085af4a"
     },
@@ -51,26 +124,104 @@
       "title": "Haapajärven kaupungin ostolaskudata 2024",
       "dataset": "https://avoindata.suomi.fi/data/dataset/haapajarven-kaupungin-ostolaskudata-2024",
       "licence": "CC-BY-4.0",
-      "file": "haapajärvi.xlsx",
+      "file": "haapajarvi-a5ccaa41.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/41add5e9-5831-450f-98a3-c7a5a3ff146f/resource/0d10c532-9d20-4b88-8593-f3161c5ef13d/download/ostolaskujulkaisu-2024.xlsx",
       "sha256": "fecec8468bb2a6488c15cbcdb2bf8aa83ea7c42766e85fcdeb0e2999b404a30e"
+    },
+    {
+      "publisher": "Humppila",
+      "title": "Humppilan kunnan ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/humppilan-kunnan-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "humppila-9c26f0ee.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/9cd99b2f-97a2-4904-bb13-0d0f8a48194e/resource/f69d1340-d26c-47f5-bd7d-0120988f123f/download/humppila-ostolaskut-2021.csv",
+      "sha256": "e8733fc6a55365c2e4af1abb9523e5a038e44cc7baf60b7337a6572446f42f54",
+      "credit": "Aineistojen, avoimen datan, tuottaja ja tekijänoikeuden haltija on Humppilan kunta. "
+    },
+    {
+      "publisher": "Humppila",
+      "title": "Humppilan kunnan ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/humppilan-kunnan-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "humppila-1556691d.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9697c921-39e4-46df-b4fc-1fd39f64e957/resource/a14592e4-212b-4315-8f28-7f753c46fcab/download/ostolaskut-vuosi-2022.xlsx",
+      "sha256": "3d8dc7a3897bd4d9061bbedb34c679868019c32759b9ad265adb2a09f17e4544",
+      "credit": "Datan on tuottanut Humppilan kunta"
     },
     {
       "publisher": "Humppila",
       "title": "Humppilan kunnan ostolaskut 2023",
       "dataset": "https://avoindata.suomi.fi/data/dataset/humppilan-kunnan-ostolaskut-2023",
       "licence": "CC-BY-4.0",
-      "file": "humppila.xlsx",
+      "file": "humppila-048e4540.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/2d8af885-1b6f-4785-bce9-6c1ed9b3d755/resource/d593f6d9-53e3-4d82-a129-996018c40ce3/download/ostolaskut-1-12-2023.xlsx",
       "sha256": "b5bf7bdf98db454e55ffe0b8c71f6415b194291778df18206a7971ce115479f0",
       "credit": "Datan on tuottanut Humppilan kunta"
+    },
+    {
+      "publisher": "Hämeenlinna",
+      "title": "Hämeenlinnan kaupungin ostolaskut 2024, korjattu 6.8.2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/hameenlinnan-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "hameenlinna-7d45155a.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/c18c42ab-3251-4b89-9ddc-cda7c0562c1e/resource/0260c761-74d9-40f0-a950-1f59c73e8991/download/ostolaskut_2024-10-12-uusi-julkaisu.csv",
+      "sha256": "437df61397f11bd131569526a66d892bf0160ac9dca4ba315cab9212563e1e60",
+      "credit": "Datan on tuottanut Hämeenlinnan kaupunki"
+    },
+    {
+      "publisher": "Hämeenlinna",
+      "title": "Hämeenlinnan kaupungin ostolaskut 2024, korjattu 6.8.2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/hameenlinnan-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "hameenlinna-6f2170b2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/c18c42ab-3251-4b89-9ddc-cda7c0562c1e/resource/73f4f8bd-04ca-4d16-8407-94ff68bee7c7/download/ostolaskut_2024-10-12-uusi-julkaisu.xlsx",
+      "sha256": "00bd491c0d6636c179dad68aecf473542548e76dc2c64af0c983a03fd4ce7466",
+      "credit": "Datan on tuottanut Hämeenlinnan kaupunki"
+    },
+    {
+      "publisher": "Hämeenlinna",
+      "title": "Hämeenlinnan kaupungin ostolaskut 2024, korjattu 6.8.2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/hameenlinnan-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "hameenlinna-a2e0ac60.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/c18c42ab-3251-4b89-9ddc-cda7c0562c1e/resource/c787da62-59f9-4a62-9805-1bd40f0b4051/download/ostolaskut_2024-1-9-uusi-julkaisu.csv",
+      "sha256": "2a470f95a2ca85b0c69aadbac8ea780e879a24d7350f0241236627e00513209e",
+      "credit": "Datan on tuottanut Hämeenlinnan kaupunki"
+    },
+    {
+      "publisher": "Hämeenlinna",
+      "title": "Hämeenlinnan kaupungin ostolaskut 2024, korjattu 6.8.2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/hameenlinnan-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "hameenlinna-c30675a7.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/c18c42ab-3251-4b89-9ddc-cda7c0562c1e/resource/f6cf6cc0-c7a4-4eae-b6d2-83a29f4a5150/download/ostolaskut_2024-1-9-uusi-julkaisu.xlsx",
+      "sha256": "c02f208ba719262ee194b965a2f018f9814308a9d40dbd4fc808fab0ea70e69c",
+      "credit": "Datan on tuottanut Hämeenlinnan kaupunki"
+    },
+    {
+      "publisher": "Hämeenlinna",
+      "title": "Hämeenlinnan kaupungin ostolaskut 2025, korjattu 6.8.2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/hameenlinnan-kaupungin-ostolaskut-2025",
+      "licence": "CC-BY-4.0",
+      "file": "hameenlinna-897d4d2a.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/58748304-5ff9-41bb-8c87-08c8e818d6e7/resource/386d2cf3-e252-484a-a79a-9ef101d5d90b/download/ostolaskut_2025-uusi-julkaisu.csv",
+      "sha256": "bf9a9a3450ae79857cc7c537de186cbec6e4af6257ea536b5ead9522102fdc27"
+    },
+    {
+      "publisher": "Hämeenlinna",
+      "title": "Hämeenlinnan kaupungin ostolaskut 2025, korjattu 6.8.2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/hameenlinnan-kaupungin-ostolaskut-2025",
+      "licence": "CC-BY-4.0",
+      "file": "hameenlinna-5dab4f78.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/58748304-5ff9-41bb-8c87-08c8e818d6e7/resource/4c4dce53-a3bb-47fe-ba2c-ebc781159635/download/ostolaskut_2025-uusi-julkaisu.xlsx",
+      "sha256": "48336fa9670caa7924c8da4541c5ef2500ecac9daaa535a4c00afb194a974848"
     },
     {
       "publisher": "Iin kunta",
       "title": "Iin kunnan ostolaskudata 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/iin-kunnan-ostolaskudata-2025",
       "licence": "CC-BY-4.0",
-      "file": "iin_kunta.xlsx",
+      "file": "iin-kunta-1be80842.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/a2bdcbd1-1d9e-4c97-a931-df13e5b1781a/resource/aa36532a-d758-471c-acb0-c4616f284bba/download/ostolaskudata_2025_ii_lopullinen.xlsx",
       "sha256": "3497709f989788e978389f9c241c7378db8d535d47867021740ff6562c067895"
     },
@@ -79,53 +230,329 @@
       "title": "Ilmajoen kunnan ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/ilmajoen-kunnan-ostolaskut",
       "licence": "CC0-1.0",
-      "file": "ilmajoki.xlsx",
+      "file": "ilmajoki-f1ccb0d9.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/67a06ea7-3811-4121-8bed-409068f35ad7/resource/3bcd936a-7816-4d62-b05d-4be3192ee278/download/ilmajoen-kunnan-ostolaskudata-2023.xlsx",
+      "sha256": "c644265a57116d9ff55b29e47213da3fbfdec6885a79805f895ae99fa9270b99"
+    },
+    {
+      "publisher": "Ilmajoki",
+      "title": "Ilmajoen kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/ilmajoen-kunnan-ostolaskut",
+      "licence": "CC0-1.0",
+      "file": "ilmajoki-2487df9d.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/67a06ea7-3811-4121-8bed-409068f35ad7/resource/4f951342-ea3b-4d62-842b-ad5ecfa11031/download/ilmajoen-kunnan-ostolaskut-2025.xlsx",
       "sha256": "df1fd8e298f120653a1c2b5486d89d80a2cd4e1a87aa57e4493e123c83be9936"
+    },
+    {
+      "publisher": "Ilmajoki",
+      "title": "Ilmajoen kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/ilmajoen-kunnan-ostolaskut",
+      "licence": "CC0-1.0",
+      "file": "ilmajoki-bdf2da56.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/67a06ea7-3811-4121-8bed-409068f35ad7/resource/db65e1aa-84ce-4e6d-bfbe-dd295818e871/download/ilmajoen-kunnan-ostolaskut-2024.xlsx",
+      "sha256": "0216e74d1156637e2c18d008d1f6a47c0e815f22c5e20d511e8c3ffeae202747"
+    },
+    {
+      "publisher": "Imatra",
+      "title": "Imatran kaupunki ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/imatra-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "imatra-f669397c.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e0b0e429-9e97-4722-93d3-99cb86a077ec/resource/3ba47634-b3ab-456b-a60a-67d0204ed56c/download/imatra-orlalu-2019.csv",
+      "sha256": "db9dc2a2b1b31f47a1e9d8824eaf16b0b5511c9ce3c2941fc06a8edf1039262a",
+      "credit": "Imatran kaupunki ostolaskut, avoin data"
+    },
+    {
+      "publisher": "Imatra",
+      "title": "Imatran kaupunki ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/imatra-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "imatra-ec00372a.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e0b0e429-9e97-4722-93d3-99cb86a077ec/resource/b46ba041-6567-40fd-8ea4-3478f02b796f/download/orlalu01_122021.csv",
+      "sha256": "9ebeca8684876778a025dd7f02f6ad181349a88d06a92851433febcc7894987f",
+      "credit": "Imatran kaupunki ostolaskut, avoin data"
+    },
+    {
+      "publisher": "Isokyrö",
+      "title": "Isonkyrön kunnan ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/isonkyron-kunnan-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "isokyro-e2153217.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2e438c76-3553-4251-aa2d-99d860386965/resource/da249341-69b8-4761-807d-fe4b3315cf73/download/ostolaskut_2021_muokattu.xlsx",
+      "sha256": "e11adbfc2a73ff6b765d1f74907b7d95f50bc1e75edbe3fa5532e13d155608d2"
     },
     {
       "publisher": "Isokyrö",
       "title": "Isonkyrön kunnan ostolaskut 2022",
       "dataset": "https://avoindata.suomi.fi/data/dataset/isonkyron-kunnan-ostolaskut-2022",
       "licence": "CC-BY-4.0",
-      "file": "isokyrö.xlsx",
+      "file": "isokyro-9a100a88.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/42c6f568-c6eb-46a6-b7ed-bfdd8306c0c9/resource/0ab4be8b-33db-4f75-9111-6e031f312eec/download/ostolaskut_2022_muokattu.xlsx",
       "sha256": "66b5f2eadfc4972745b93a805e4b4383beb5b30de00f4be0df79dbfb5390b18c"
+    },
+    {
+      "publisher": "Isokyrö",
+      "title": "Isonkyrön kunnan ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/isonkyron-kunnan-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "isokyro-97d11596.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9bc5fd26-36df-4606-9477-d5b38b2f6f4c/resource/f784341c-c5e2-4cbc-8d29-3a3265198f25/download/ostolaskut_muokattu.xlsx",
+      "sha256": "820455a49c1fac394e321929e71f84128beb00b1401ae1a7a7bbe3829a6a8aa2",
+      "credit": "Datan on tuottanut Isonkyrön kunta"
+    },
+    {
+      "publisher": "Isokyrö",
+      "title": "Isonkyrön kunnan ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/isonkyron-kunnan-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "isokyro-2f255228.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/554cf904-4bbd-4381-bb0e-58088be7cc46/resource/5609b3ec-76f4-4660-a0a1-4dc29d38d185/download/ostolaskut_2024_muokattu.xlsx",
+      "sha256": "0d08121a8b33cb7f630d9c962618471e989926a72bbec7f7bc865f782775a3bb"
+    },
+    {
+      "publisher": "Isokyrö",
+      "title": "Isonkyrön kunnan ostolaskut 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/isonkyron-kunnan-ostolaskut-2025",
+      "licence": "CC-BY-4.0",
+      "file": "isokyro-392ba534.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/0a28871e-64ad-415f-9498-a1e21f300dc0/resource/a03ede0e-5439-46d7-a52a-5005f71bbd96/download/ostolaskut_2025_muokattu.csv",
+      "sha256": "a194479b8613385b53f2b2dd07732d26dd96fca220a9ae5ca6a353749c86c1b9"
+    },
+    {
+      "publisher": "Janakkalan kunta",
+      "title": "Janakkalan kunnan ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/janakkalan-kunnan-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "janakkalan-kunta-4afbe0bc.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/23c33ae2-40b2-434a-a789-17e06b4c8a8d/resource/8e848501-b33c-4c13-b79d-b5a4c1dc3525/download/120-janakkala-ostolaskudata-2024-csv.csv",
+      "sha256": "14d6dbfcb7b74a33751aae6cbde08d723c4535e35afb155dea34eb56137b4058"
+    },
+    {
+      "publisher": "Janakkalan kunta",
+      "title": "Janakkalan kunnan ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/janakkalan-kunnan-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "janakkalan-kunta-16988b13.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/23c33ae2-40b2-434a-a789-17e06b4c8a8d/resource/c85fc8d5-d8b9-46e8-aabc-8577fd7b5ad1/download/120-janakkala-ostolaskudata-2024.xlsx",
+      "sha256": "91469ab221c6fba20b272babf09c50618be24df06bddfdec847c80ea96f881a0"
     },
     {
       "publisher": "Janakkalan kunta",
       "title": "Janakkalan kunta ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/janakkalan-kunta-ostolaskudata-2025",
       "licence": "CC-BY-4.0",
-      "file": "janakkalan_kunta.xlsx",
+      "file": "janakkalan-kunta-f81026bc.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/69d52264-ecf7-4173-8ea4-9a4b5dbe02fe/resource/199921c6-557e-4211-bfdc-6098348cc59a/download/120_janakkala_ostolaskudata_2025.xlsx",
       "sha256": "33a0f589297fc860708166c1c9505c49721976fd382f01a3b39c5886683f6bb1",
       "credit": "Datan on tuottanut Janakkalan kunta"
+    },
+    {
+      "publisher": "Janakkalan kunta",
+      "title": "Janakkalan kunta ostolaskut 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/janakkalan-kunta-ostolaskudata-2025",
+      "licence": "CC-BY-4.0",
+      "file": "janakkalan-kunta-bb31fcd6.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/69d52264-ecf7-4173-8ea4-9a4b5dbe02fe/resource/6d5c0598-73d0-421c-956f-ea76ed45bc12/download/120_janakkala_ostolaskudata_2025_csv.csv",
+      "sha256": "5b7eac133ffb701492d08683ee940c6ddb53c8adae429c8df4b312d0abb557cd",
+      "credit": "Datan on tuottanut Janakkalan kunta"
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-5e4cec33.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/74bcd6e8-f0a2-4d93-808a-3c8dbf7270b7/resource/a68211df-60e1-4d0f-883f-11d560b39973/download/ostolaskudata-2021.xlsx",
+      "sha256": "de8b5cbbf4de36e23399e80fef809f5a5dab6711b4bf8b9d065790d5b59a4c07"
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-4d23b649.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/74bcd6e8-f0a2-4d93-808a-3c8dbf7270b7/resource/e3faad4b-9df2-4b43-b8d1-5291e4902e3a/download/ostolaskudata-2021.csv",
+      "sha256": "4502930328bbe50f6cf9845c91368bc0726117d72f2ecc9bf1c1d0f47615e240"
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-4fe75b91.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/f45fb8e1-6ab3-460e-b00f-3857e84e5265/resource/1f6b9da3-582f-4084-94ff-79e4e73d6a1a/download/ostolaskudata-2022.csv",
+      "sha256": "c6edb6222a2eacd686c1b0f8ead55128d9e2d33230aa8e3fc140ec66a674264f"
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-baa74807.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/f45fb8e1-6ab3-460e-b00f-3857e84e5265/resource/9c4c9886-7d99-41ae-87e9-1667ac3a204f/download/ostolaskudata-2022.xlsx",
+      "sha256": "99e765111f08dd3d9e7932aad2e6fa889f6eff92d0233a17f0e1f1816a757604"
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-6831a83f.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/aa8d6448-6ed2-460b-b648-b7aec657ef78/resource/09d270e7-d247-4d65-b98b-df13e8c4b56c/download/ostolaskudata-2023.xlsx",
+      "sha256": "407e3c723c5988364e7b3ce9c9fdacfedc769a1f9b02a8ad1c056d4c0c28a836",
+      "credit": "Datan on tuottanut Kaarinan kaupunki. "
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-133eceb0.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/aa8d6448-6ed2-460b-b648-b7aec657ef78/resource/2b98b303-7340-44ce-aba9-2245684cdc4b/download/ostolaskudata-2023.csv",
+      "sha256": "317fe37e48ae49736a10aebd81c70bb5170486aebf126e951c007a9bb2fb7a9c",
+      "credit": "Datan on tuottanut Kaarinan kaupunki. "
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-84ab803e.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e5af30bd-b318-4a95-bf75-bb8490901e61/resource/34dea9cd-5efb-445d-b26e-f703f9871f95/download/ostolaskudata-2024.csv",
+      "sha256": "38ef576f1f97680867f2e90ce289ac537df947586904cd1f091703cee5e8817c"
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-94a18012.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/e5af30bd-b318-4a95-bf75-bb8490901e61/resource/981d1ddb-76fc-44cc-b832-823b38393c4f/download/ostolaskudata-2024.xlsx",
+      "sha256": "1bf8724b25198dcf291a42025fa1e5d7beb204a6b54f5aa9372cc92bf48e76b9"
     },
     {
       "publisher": "Kaarina",
       "title": "Kaarinan kaupungin ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "kaarina.csv",
+      "file": "kaarina-553460f9.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/793bc92f-fba9-4b8a-ab5b-9a99e67f33ee/resource/0dbf1c02-693a-435b-9bd8-341796fb5474/download/ostolaskudata-2025.csv",
       "sha256": "bff155c8a2d350535e979c58f0ded9b5cc6f616e59a8707afdd32eef23d7e832"
+    },
+    {
+      "publisher": "Kaarina",
+      "title": "Kaarinan kaupungin ostolaskut 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kaarinan-kaupungin-ostolaskut-2025",
+      "licence": "CC-BY-4.0",
+      "file": "kaarina-988fffdb.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/793bc92f-fba9-4b8a-ab5b-9a99e67f33ee/resource/45a34ae5-9272-48a6-9733-6bbe4a198e9a/download/ostolaskudata-2025.xlsx",
+      "sha256": "81074a6ed24fab2ffbb4c92432a28e5f662baaa4865ec46eb279c48e873cff21"
+    },
+    {
+      "publisher": "Karstulan kunta",
+      "title": "Karstulan kunnan ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/karstulan-kunnan-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "karstulan-kunta-cfe4c3b2.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/daea374a-e132-4e4f-9f31-f62aa64eb691/resource/ccea9906-9754-4000-9004-ea001265c4ae/download/ostolaskut.csv",
+      "sha256": "057d7c1bd0894f0e216b159d5979dc6b7324787c07d6344a349ef3c7dbb3be17"
     },
     {
       "publisher": "Kauhajoki",
       "title": "Kauhajoen kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kauhajoen-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "kauhajoki.csv",
+      "file": "kauhajoki-0a8b9b06.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e08a9378-aca4-4f18-8fd7-6d43785d4d36/resource/0eecbefc-7512-4e61-b2e5-c8b7775c0bc5/download/kauhajoen-kaupunki_ostolaskut_1.1.-30.6.2024.csv",
+      "sha256": "f89d00b0dfa2e99272aa3c071af4cbb9f02511addb72e14af1fa89adb34c433b"
+    },
+    {
+      "publisher": "Kauhajoki",
+      "title": "Kauhajoen kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhajoen-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhajoki-45c45a5b.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e08a9378-aca4-4f18-8fd7-6d43785d4d36/resource/16ebe1a2-2e8f-4e28-b339-cdd064ae69af/download/kauhajoen-kaupunki_ostolaskut_2023.csv",
+      "sha256": "3f8a03c5be9f1f7f5e072f35c8d9f13e33fa1357ecd0ef250bc66af480aa4ccf"
+    },
+    {
+      "publisher": "Kauhajoki",
+      "title": "Kauhajoen kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhajoen-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhajoki-59b142e0.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e08a9378-aca4-4f18-8fd7-6d43785d4d36/resource/388969d4-626f-492a-8df2-eaf16f863333/download/kauhajoen-kaupunki_ostolaskut_1.7.-31.12.2024.csv",
+      "sha256": "a2b7579f9e5713c533b3d63abbedcb142968000a676d64982964640a060552be"
+    },
+    {
+      "publisher": "Kauhajoki",
+      "title": "Kauhajoen kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhajoen-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhajoki-b3ce20c8.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e08a9378-aca4-4f18-8fd7-6d43785d4d36/resource/6bb9e545-3824-4464-89af-9813a9d676b5/download/kauhajoen-kaupunki_ostolaskut_1.7.-31.12.2025.csv",
+      "sha256": "86844ddca88431fce867fbeef374829b8973f52197ed9aa4f263288600fa2a7d"
+    },
+    {
+      "publisher": "Kauhajoki",
+      "title": "Kauhajoen kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhajoen-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhajoki-923af7fb.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e08a9378-aca4-4f18-8fd7-6d43785d4d36/resource/7121db48-a6c2-4013-b067-95111e65c908/download/kauhajoen-kaupunki_ostolaskut_1.1.-30.6.2025.csv",
+      "sha256": "4f5b177a8b3f7f00715813226cafe431e79e2a72ef15f6f48d7ed97696bae3ee"
+    },
+    {
+      "publisher": "Kauhajoki",
+      "title": "Kauhajoen kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhajoen-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhajoki-8dab58bc.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/e08a9378-aca4-4f18-8fd7-6d43785d4d36/resource/7b4ac7d6-3ac3-4c18-8c84-26f10ebd8e57/download/kauhajoen-kaupunki_ostolaskut_1.1.-30.6.2026.csv",
       "sha256": "fd107e8984d8209039f8e8502f451e3b497fcdb687dc8c09cd87396b28c3009c"
+    },
+    {
+      "publisher": "Kauhajoki",
+      "title": "Kauhajoen kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhajoen-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhajoki-08d4d9e9.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e08a9378-aca4-4f18-8fd7-6d43785d4d36/resource/df66c907-4f8c-4d62-ab24-2502521e3a81/download/kauhajoen-kaupunki_ostolaskut_2022.csv",
+      "sha256": "b3f85e17d76649df15f3ff45fbf30264ed4d6c4a87a03057c7e29ece4b5e0269"
     },
     {
       "publisher": "Kauhavan kaupunki",
       "title": "Kauhavan kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kauhavan-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "kauhavan_kaupunki.xlsx",
+      "file": "kauhavan-kaupunki-5302be3c.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/6321da72-fcb0-42dd-a7ec-eef772f1dbc2/resource/318c6847-b37a-4904-a459-49451b0f343e/download/kauhavan-kaupungin-ostolaskut-2024.xlsx",
+      "sha256": "0a7f135309fff65e0a0392065b881650ec638d9e80753d683164608288ecd7f9"
+    },
+    {
+      "publisher": "Kauhavan kaupunki",
+      "title": "Kauhavan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhavan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhavan-kaupunki-d7124bd4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/6321da72-fcb0-42dd-a7ec-eef772f1dbc2/resource/6a875dfa-2d0e-43f8-a36f-acbd9ccfab94/download/kauhava-kaupunki-julkaistavat-ostolaskut_202301.xlsx",
+      "sha256": "3c5ada2afffdcd7f4788f7fba276f39eeb117ff2a41015b935698b1cf0ea1a6b"
+    },
+    {
+      "publisher": "Kauhavan kaupunki",
+      "title": "Kauhavan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhavan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhavan-kaupunki-bc6d40cb.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/6321da72-fcb0-42dd-a7ec-eef772f1dbc2/resource/b3497a30-3be7-4770-aa30-6acb40e116d8/download/kauhava-kaupunki-julkaistavat-ostolaskut_202201.xlsx",
+      "sha256": "5b6769d2efaa1ddb17692d64bcfb45e23cf24f0fda96628d2ab5beb003e896ce"
+    },
+    {
+      "publisher": "Kauhavan kaupunki",
+      "title": "Kauhavan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauhavan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kauhavan-kaupunki-27663f8e.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/6321da72-fcb0-42dd-a7ec-eef772f1dbc2/resource/e2226306-60a0-4cc0-ab1c-0ab1df973202/download/kauhavan-kaupunging-ostolaskut-2025.xlsx",
       "sha256": "f89fbe00a7edadb9be0075e616e6569dea674014ca91c582dea23516087b5ffb"
     },
@@ -134,35 +561,494 @@
       "title": "Kauniaisten kaupungin ostot",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
       "licence": "CC-BY-4.0",
-      "file": "kauniaisten_kaupungin_yleishallinto.xlsx",
+      "file": "kauniaisten-kaupungin-yleishal-562d8441.xlsx",
+      "url": "https://www.kauniainen.fi/wp-content/uploads/2021/03/Kauniaisten_kaupungin_ostolaskut_2014-2018.xlsx",
+      "sha256": "f8ddca56329592214ea67e9a0e47a5ff7be44284607b74651a1c866dc8aa0ebe"
+    },
+    {
+      "publisher": "Kauniaisten kaupungin yleishallinto",
+      "title": "Kauniaisten kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "kauniaisten-kaupungin-yleishal-1a57d309.xlsx",
+      "url": "https://www.kauniainen.fi/wp-content/uploads/2021/03/Kauniaisten_kaupungin_ostolaskut_2019.xlsx",
+      "sha256": "4d0f91df8831405b116ce81f89cd30268818080854497c0353864e8ab8b12b42"
+    },
+    {
+      "publisher": "Kauniaisten kaupungin yleishallinto",
+      "title": "Kauniaisten kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "kauniaisten-kaupungin-yleishal-18954572.xlsx",
+      "url": "https://www.kauniainen.fi/wp-content/uploads/2021/08/Kauniaisten-kaupungin-ostolaskut-2020.xlsx",
+      "sha256": "34ed855cd2900070dad8754dae62314cd34821c99aad6df703ebfcaf9722fbba"
+    },
+    {
+      "publisher": "Kauniaisten kaupungin yleishallinto",
+      "title": "Kauniaisten kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "kauniaisten-kaupungin-yleishal-c173fd47.xlsx",
+      "url": "https://www.kauniainen.fi/wp-content/uploads/2022/09/kauniaisten-kaupungin-ostolaskut-2021.xlsx",
+      "sha256": "f2a565b670d076515c54672fd0f5417ef4a5c8a975a5b0338cff46c31a4a762b"
+    },
+    {
+      "publisher": "Kauniaisten kaupungin yleishallinto",
+      "title": "Kauniaisten kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "kauniaisten-kaupungin-yleishal-7f63207a.xlsx",
+      "url": "https://www.kauniainen.fi/wp-content/uploads/2023/06/kauniaisten-kaupunkin-ostolaskut-2022.xlsx",
+      "sha256": "2cd80b2b4f1f7b20239666bd41dea4d01ff9ea717adf5a4f0acae7dbdcb0aa28"
+    },
+    {
+      "publisher": "Kauniaisten kaupungin yleishallinto",
+      "title": "Kauniaisten kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "kauniaisten-kaupungin-yleishal-deb6e53c.xlsx",
+      "url": "https://www.kauniainen.fi/wp-content/uploads/2024/04/kauniaisten-kaupungin-ostolaskut-2023.xlsx",
+      "sha256": "ff57389436d94b32249bb36775441f1175c7cbeabc680104c70452714634a1d8"
+    },
+    {
+      "publisher": "Kauniaisten kaupungin yleishallinto",
+      "title": "Kauniaisten kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "kauniaisten-kaupungin-yleishal-da44f80a.xlsx",
+      "url": "https://www.kauniainen.fi/wp-content/uploads/2025/05/kauniaisten-kaupungin-ostolaskut-2024.xlsx",
+      "sha256": "6d2cc8cd26fa2ca1a9af5dba0407439dd85c310b5d2d7ae3b08aa786408b3a32"
+    },
+    {
+      "publisher": "Kauniaisten kaupungin yleishallinto",
+      "title": "Kauniaisten kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kauniaisten-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "kauniaisten-kaupungin-yleishal-3df074f1.xlsx",
       "url": "https://www.kauniainen.fi/wp-content/uploads/2026/03/kauniaisten-kaupungin-ostolaskut-2025.xlsx",
       "sha256": "6e422dc7bd4f9371536fe4a328a10dfb584ea48c63f786a54ddc7715737cc969"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-cd8da7d1.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/00439c57-d9ea-4ad3-964e-d8188969348a/download/kemijarven-kaupunki-ostolaskut-1.10.-31.12.22.csv",
+      "sha256": "0058bbbdf082e91b0e36b11f89864a89e9223c9e3cae20dde59a5f3fa30a83a8",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-ef8d14bc.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/06ba10ec-5da6-4d49-8702-7ce32947627a/download/kemijarven-kaupunki-1.1.2024_31.3.2024.csv",
+      "sha256": "1de04c8d043dd244870eb9d536c576c5d06aa40ad3263319f7cda51c0c3ebb73",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-a928b22d.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/0dab1ad8-b24c-4fd1-a6fa-d3c08a4ca926/download/kemijarven-tilapalvelu-liikelaitos-ostolaskut-1.1.-31.3.2023.csv",
+      "sha256": "8a26aa23e340d6f2824cc092ff47854ec2f7f8be0b2ab78d331fe38f0a01caf3",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-c8f13b0f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/10db83ce-daae-4324-8c43-f8bac23120f8/download/kemijarven-kaupunki-ostolaskut-1.1.-31.3.2023.csv",
+      "sha256": "e7cb2c8015788260d7c5701f66e9b43c1276d4f7ec32b7d030167d981970bd19",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-5ff2a14e.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/1be1825d-e5b9-4e08-b838-d6b81cecfaff/download/kemijarven-kaupunki_liikelaitos-1.1.2024_31.3.2024.csv",
+      "sha256": "c94fbb84abfe0fe455bd2eacfcef61aef41209136a5dcc52c3a971c075ca16f1",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-c64710b5.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/25d130df-dc79-4c35-954e-d488454d4190/download/ostolaskut-tilapalvelut-liikelaitos-01102025_31122025.csv",
+      "sha256": "1bca4ad9edc99817571e3485983549827eb43731dc49ddc85451bdf1282aa8bd",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-9c3c389c.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/2b8c93e8-57f2-4b47-bfd2-b5da81bb8551/download/ostolaskut-kemijarven-kaupunki-01042025_30062025.csv",
+      "sha256": "b70e1a9da7e9770e3bca375b2c4a0247e486c47d31e7a2a63490f991960c5520",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-9eae7d9d.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/2c2e786f-edff-4bad-9cda-ce23ce14bc30/download/kemijarven-tilapalvelu-liikelaitos-ostolaskut-1.7.-30.9.2022.csv",
+      "sha256": "5788dee3b4969884c55dd94fa1e0a582b44516cc5331fdbbb445fb2c04c222dc",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-b8b5b83a.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/30ec39c0-95d8-4e43-94c2-5c16650ac757/download/ostolaskut-kaupunki-1.10.-31.12.2023.csv",
+      "sha256": "acdf9e5ec83708c49db4241ad70a9cf77ad69543f9524274c7a58269324d931c",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-686d28b9.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/34e07e37-357e-4261-b61b-cc12f79262d8/download/kemijarven-tilapalvelut-liikelaitos-ostolaskut-2021.xlsx",
+      "sha256": "18d16d8652a9e096efc712f0abaf9776ba85de9c3d3fb67e30c008c6840f0fc1",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-c3d7c6bd.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/4a83f402-4aaf-402b-8e58-d5dfa534856c/download/ostolaskut-kemijiarven-kaupunki-01072025_30092025.csv",
+      "sha256": "c3123284ab939ccf0b559a0aa476c6c6c173eb09f7b32d5d3e8e2c3af9ff0e82",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-a4eff445.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/5911fae8-2a89-44bc-8592-a5e272b5f298/download/kemijarven-tilapalveu-liikelaitos-ostolaskut-1.3.-30.6.23.csv",
+      "sha256": "537af4bbb80b776d3c4251e600a097673cfa7ff97c254ccb2b7e49546dadbaa2",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-3fdfa415.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/5b77f116-d98d-4761-9842-7d7cf125135a/download/kemijarven-kaupunki-ostolaskut-1.4.-30.6.22.csv",
+      "sha256": "a554a0e7c284fba5090200121ef25d6b6519ed560300ef833290fe01ab7f5303",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-4f6db60f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/5d5d8260-05dc-4c20-bb60-bd8916acb6aa/download/kemijarven-tilapalvelut-liikelaitos-ostolaskut-1.4.-30.6.22.csv",
+      "sha256": "0a5ced07a26d878ff7eb894e87715a17fe8ceae28a814ba8266b8bc5815a8d88",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-940e89ef.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/6031a9b2-1df5-49ee-84e8-fec32b39513b/download/kemijarven-tilapalvelu-liikelaitos-ostolaskut-1.7.-30.9.2023.csv",
+      "sha256": "3da78fd33b59c22a264441b3475d1ea95542feada1ed12ff10b183d12b667e8b",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-d3b39ab2.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/641dc2f3-b8ed-4de7-89f5-e4f7653af082/download/kemijarven-kaupunki-ostolaskut-1.7.-30.9.2023.csv",
+      "sha256": "a54d9823153ab4fd26d2b61e89b27836549d282b93ad74b32b837e84c6fea8c9",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-f6c5bdf8.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/644a8b44-1075-467d-b12f-9eaa5b362746/download/kemijarven-kaupunki-ostolaskut-01042024_30062024.csv",
+      "sha256": "77aa06f898adc020bab0c3bac741d201f5823db0ab8a142c006d96ff76c8e921",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-f7d2a86f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/705948d0-fb91-4b5a-bf4c-04aa766896f2/download/kemijarven-kaupungin-ostolaskut-1.7.-30.9.22.csv",
+      "sha256": "d94e5f674107e107ddf85e729b9185f3cf59554e62fe16d8ccb56bb5a924dec1",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-3d7e5589.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/7087b276-d5ba-40eb-8fde-88ecfe9af6a5/download/kemijarven-kaupunki-ostolaskut-01102024_3122024.csv",
+      "sha256": "580ff5b63aa535a294a382e7db719be7a618e4d19c4f6f6d6da35ad27ec7766e",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-d76235b1.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/78e69f38-cbcb-443e-b713-c5f6f4a32bbf/download/ostolaskut-tilapalvelu-liikelaitos-1.10.-31.12.2023.csv",
+      "sha256": "1ecac6ef760171b22b7018378467a89905dd5793e976f3b2edc435a01acc45d9",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-d40aa15b.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/7f596bd0-8c40-4af6-83f8-4da5606a5ff0/download/kemijarven-kaupunki-ostolaskut-2021.xlsx",
+      "sha256": "51b118ee1982c3b2bde04e4fbdac109465eebccda4991e711bb2cccb73449b00",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-6977c664.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/880b5e8d-198f-4f10-9700-b990f304a122/download/ostolaskut-kpki-01012025_31052025.csv",
+      "sha256": "04711881271d17508c51ba1dbb14b25178845b328ea8ed6b1e137d5340d5e603",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-afe937e4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/bfae0b8d-b620-489d-bc8b-18b78d8869ba/download/kemijarven-kaupunki-ostolaskut-1.1.-31.3.2022.xlsx",
+      "sha256": "827c814e1e58e37f575b38a98d5e568e01ac47f19ebf82c765c5ab378574afc2",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-94504d35.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/c30d3782-2194-4126-a6e6-c82f75bac08b/download/kemijarven-tilapalvelun-liikelaitos-ostolaskut-1.10.-31.12.22.csv",
+      "sha256": "1ef8ce15861aca68cacadc6cc1b5056acd72293e76546c5962c281aff4394fa1",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-b3801317.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/c77cf10f-aef0-4c4a-80d0-9b49a2b67b08/download/kemijarven-kaupunki-liikelaitos-ostolaskut-01102024_31122024.csv",
+      "sha256": "0979d0c153ba2f4348b97b9f5a127400b29f2748465da362b32a38b0363a3ded",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-1a5f991f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/cbc08bee-784a-4afd-8980-1dabb97ebbdf/download/ostolaskut-kemijarven-kaupunki-01102025_31122025.csv",
+      "sha256": "5fcc9dbe1055928ef435dc7d645d974f19479773e6b80fd4e7090979d9ca4e75",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-c3e19cd7.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/cfa075e7-8813-407e-9084-15477e63d336/download/ostolaskut-kemijarven-kaupunki-01072024_30092024.csv",
+      "sha256": "bfb11d2979a5c78ebf82fa4d8087aa362b3b1417e5b48fe19eab0e37db0db3f6",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-4c59f06b.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/d4b683a2-8293-4ebf-9dba-f0e77ebc21d3/download/kemijarven-kaupunki-liikelaitos-ostolaskut-01042024_30062024.csv",
+      "sha256": "c7d221f38484329e73c71025501abe962018d55b6c593db3b893e761d6ca5c58",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-932d319d.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/d672e1a3-da36-4978-834f-46dc3b19bd50/download/kemijarven-tilapalvelut-liikelaitos-ostolaskut-1.1.-31.3.2022.xlsx",
+      "sha256": "caa7b8e0b5253c93ea2f93b1a65168754cfaabd18bea2e4777f1515bb35307b5",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-4fc433b6.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/e9a82e5c-816e-4a8c-bc92-3c3caae17656/download/ostolaskut-tilapalvelu-01012025_31032025.csv",
+      "sha256": "c9bcdfcb0b2d6ecce71b757d61c463786032321ee5ca1c4844ee93262d0fbf5c",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-fc8d6d06.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/e9adc118-e6f5-4df3-a61e-8ad7b46c9236/download/kemijarven-kaupunki-ostolaskut-1.3.-30.6.23.csv",
+      "sha256": "cad7ae75a3d0c565f1afdc295de8138d05f6eb50607a00a246cc773ba0a95284",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-ec0e6698.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/edd2d323-736b-4d05-bd19-8e27f7a99963/download/ostolaskut-kemijarven-kaupunki_tilapalvelut-liikelaitos-01042025_30062025.csv",
+      "sha256": "85bd5f9dfad8abb1b90d3fff729ca1ca67f183ebe5f43c6c8755922a4550f7f7",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-731687d6.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/f5f406c4-595d-49b4-bfba-ee045ded6c40/download/ostolaskut-kemijarven-kaupunki_tilapalvelut-liikelaitos-01072025_30092025.csv",
+      "sha256": "470520594e766dd74e3745f0e0e45dfce478d82405c3fe3b0e40c0a42724b1dc",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2022-2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupungin-ostolaskut-1-4-30-6-22",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-377d019f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/59a56413-74b5-436a-96cb-b81dfc3cf352/resource/fc51a4e1-40bc-4637-b31b-e7eb07b67bac/download/ostolaskut-kemijarven-kaupunki-tilapalvelut-liikelaitos-01072024_30092024.csv",
+      "sha256": "fe474ced3def412971d0167db9bfcc103dddd0ecfba45dfd4f03bf2cc37da576",
+      "credit": "Datan on tuottanut Kemijärven kaupunki"
     },
     {
       "publisher": "Kemijärvi",
       "title": "Kemijärven kaupunki ostolaskut 2026",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupunki-ostolaskut-2026",
       "licence": "CC-BY-4.0",
-      "file": "kemijärvi.csv",
+      "file": "kemijarvi-f2bc967d.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/80706c8d-69c8-46ad-9763-fdae9efc6a1e/resource/2b6ec39d-b036-418a-a268-149320495581/download/ostolaskut-kemijarven-kaupunki-01072026_30092026.csv",
+      "sha256": "2199a59fe5218f365dee953be0981c283244ed017c6f2babb560e66cfdc14c7d"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupunki-ostolaskut-2026",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-83fd0fbc.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/80706c8d-69c8-46ad-9763-fdae9efc6a1e/resource/a8f519c5-f564-43f8-8ea3-f9af7aa49bca/download/ostolaskut-kemijarven-kaupunki-01042026_30062026.csv",
+      "sha256": "308a208316d26815f21327259f56e180c66a7e0ddbaf5ec86ccb1c7c7a66bba5"
+    },
+    {
+      "publisher": "Kemijärvi",
+      "title": "Kemijärven kaupunki ostolaskut 2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kemijarven-kaupunki-ostolaskut-2026",
+      "licence": "CC-BY-4.0",
+      "file": "kemijarvi-8c7ccad5.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/80706c8d-69c8-46ad-9763-fdae9efc6a1e/resource/c1ad4f3b-7d49-4fb9-9e45-7f0092924921/download/ostolaskut-kpki-01012026_31032026.csv",
       "sha256": "ba188b7692d4ea2c4ad696202675b5b80b2b3181835f084faf4e4b24944c511f"
+    },
+    {
+      "publisher": "Keminmaan kunta",
+      "title": "Keminmaan kunnan ostolaskut 1.1.-31.7.2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/keminmaan-kunnan-ostolaskut-1-1-31-7-2024",
+      "licence": "CC-BY-4.0",
+      "file": "keminmaan-kunta-321689b4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/242150d1-81e9-46e3-b0e0-9f2dff583e1b/resource/41d18ba4-f624-44eb-9f9f-002000c0dcd1/download/keminmaankunta-1.1.-31.7.2024.xlsx",
+      "sha256": "d1f0c6012a14e270cce73f96d648a49623eb1cbaabe61be8ec43185c70705b9e"
+    },
+    {
+      "publisher": "Keminmaan kunta",
+      "title": "Keminmaan kunnan ostolaskut 1.8. - 31.12.2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/keminmaan-kunnan-ostolaskut-1-8-31-12-2024",
+      "licence": "CC-BY-4.0",
+      "file": "keminmaan-kunta-d47211d2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/1c64de58-dbcd-49ca-aba7-9c325dd7f4c3/resource/6af198ba-6059-4387-8928-870df00cb1e4/download/keminmaankunta-1.8.-31.12.2024.xlsx",
+      "sha256": "cf996ac9f5a3b2a9d2c579eb603ecc306bd50101d845e68e5c33c44d63a9bab4"
     },
     {
       "publisher": "Keminmaan kunta",
       "title": "Keminmaan kunnan ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/keminmaan-kunnan-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "keminmaan_kunta.xlsx",
+      "file": "keminmaan-kunta-c903f735.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/5db51c66-5204-437d-8e7c-c21ec5419623/resource/50b1a243-9f59-4aee-8ba8-81fbb76bbd10/download/keminmaan-kunta-ostolaskut_2025.1.xlsx",
       "sha256": "dff1e5ab699ee7ce93acaf0a5c4211714ce54bd93068648c304e60b6c3ac02dc",
       "credit": "Datan on tuottanut Keminmaan kunta"
     },
     {
       "publisher": "Konnevesi",
+      "title": "Konneveden kunnan ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/konneveden-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "konnevesi-85993eb2.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/ab7348d9-34e2-4200-887a-cb4bb134e6db/resource/c237f2de-135b-44a0-9876-1773bf49e267/download/ostolaskut22-konneveden-kunta.csv",
+      "sha256": "4e69687b7ccb468d0f63e08d91136fabd53ee9db580849ec2ac3b7a336ebb7c4",
+      "credit": "Konneveden kunnan ostolaskut"
+    },
+    {
+      "publisher": "Konnevesi",
+      "title": "Konneveden kunnan ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/konneveden-kunnan-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "konnevesi-e16df987.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/b41cc78f-f017-46a5-9194-d9be4ff2a0b9/resource/c1b857cd-871d-425f-ba51-d36dd003977c/download/ostolaskut23-konneveden-kunta.csv",
+      "sha256": "5414e5d675441e5c90a356420575af68a5547c5435f347e303e49f9fea836bac",
+      "credit": "Konneveden kunnan ostolaskut 2023 avoindata.fi palvelussa"
+    },
+    {
+      "publisher": "Konnevesi",
       "title": "Konneveden kunnan ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/konneveden-kunnan-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "konnevesi.csv",
+      "file": "konnevesi-a9722b1d.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/302711dc-dc2f-4621-9d0b-c10aa8347de0/resource/62435f33-abc7-45df-bb0f-aeda5b3d4362/download/ostolaskujen-julkaisu-2025.csv",
       "sha256": "a6fdaa7e75b5081dfca930b1cf6ea95eb27215e7cadba522858ea67ca4c8bfb7",
       "credit": "Datan on tuottanut Konneveden kunta."
@@ -172,35 +1058,236 @@
       "title": "Kosken Tl kunnan ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kosken-tl-kunnan-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "koski_tl.csv",
+      "file": "koski-tl-3b219a6a.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/cfe7939a-fa6e-4470-b15e-481b8bd3a819/resource/22c671c7-8b37-4212-a12b-141111604bbe/download/ostolaskut_2025.csv",
       "sha256": "f78e75470c474a530669272d9309a06c84e5a3711a9c869c334c1bb65b334726"
+    },
+    {
+      "publisher": "Kuhmo",
+      "title": "Kuhmon kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuhmon-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kuhmo-fe429338.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/3b060278-3f57-4019-b4d6-904d2149d038/resource/0fbc5fc3-9cc9-4455-bb79-8935a88458b6/download/ostolaskudata_2021.csv",
+      "sha256": "589f3e9e3e02e25a0bd43a014887dd25656ee0f896eab9ecdf8f8f25ca997266"
+    },
+    {
+      "publisher": "Kuhmo",
+      "title": "Kuhmon kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuhmon-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kuhmo-8a17c19f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/3b060278-3f57-4019-b4d6-904d2149d038/resource/5a5d3a60-73bd-4fec-b55d-f2a08448692d/download/ostolaskudata_2022.csv",
+      "sha256": "645c1cbf33c05eb15d963f93ab7a2f6fe60026b8268ba65f7f6f39b28a741767"
+    },
+    {
+      "publisher": "Kuhmo",
+      "title": "ostolaskudata_2023_csv",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/ostolaskudata_2023_csv",
+      "licence": "CC-BY-4.0",
+      "file": "kuhmo-4f67e0f1.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/d0d4362a-7b42-435b-ac22-32e71fa4b00a/resource/aefea753-d6d1-485f-9498-bac2011bfe3b/download/ostolaskudata_2023.csv",
+      "sha256": "1137223569b6ca8504f02ee4e68e4801dd6876a549aaa4520c4a3a993c2e710c"
     },
     {
       "publisher": "Kuhmo",
       "title": "ostolaskudata_2024_csv",
       "dataset": "https://avoindata.suomi.fi/data/dataset/ostolaskudata_2024_csv",
       "licence": "CC-BY-4.0",
-      "file": "kuhmo.csv",
+      "file": "kuhmo-7c2d13ea.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/1575010c-4549-4e8d-8bde-f10f183cfde7/resource/155c3039-94dc-4c96-8a3d-0d4682d14b06/download/ostolaskudata_2024.csv",
       "sha256": "fd63c9e01bdf682351af3607442d03dca2b1e892b5813ca64ccde494b9d7166b"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-2a2a9f8b.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/12f8cd66-b5e4-4681-b1f0-42478712a7e6/download/kuopio-kaupungin-ostolaskut-2018-final.xlsx",
+      "sha256": "5e1c2a990ac8e9b393472ea6323d6f1590788558b2924cccad8b44f1d82b27a1"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-35b4e16a.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/2fbf7fb1-c8bd-4d5d-8cfa-e7e0e8b4fd26/download/ostolaskuaineisto-2023-kuopion-kaupunki-avoindata.xlsx",
+      "sha256": "3e0b714efa111c59a385824b64c8d2ff4ee4a3d7dce29cf10f71c9a8d277547b"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-fc93f7b2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/4c8b2d11-4bd6-4242-8a4e-12b6bbc6cded/download/kuopio_laskut_2019.xlsx",
+      "sha256": "20b769217793bbe9722e79af66edcdc1ab3fd1c4010393c7b4de14025d548acb"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-879d9a36.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/51d69e1b-cd4b-49b1-88bc-f74a5b85e5d0/download/ostolaskuaineisto-2025-kuopion-kaupunki-avoindata.xlsx",
+      "sha256": "e6636f8a3b90570bdaab47fc008033ff25438eb950e3c4e152148c7396cd5388"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-1833ab69.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/5e3ee91a-184b-4032-adac-05e22d8c4f1f/download/ostolaskuaineistokuopionkaupunki2012.xlsx",
+      "sha256": "9384c9cb1df6ae2b8d141b4e01814150c6f8d97529891f050b89e9167865a8cb"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-9ffec445.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/b962f00d-5be6-4b29-b485-34af74bcf8f8/download/kuopio_2017_laskuaineisto_jako.xlsx",
+      "sha256": "4b3bac83d07f5bc58f1e8965a4bf5a22f96f992088576da495f967ab47513713"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-97832085.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/c5f82c0f-9838-4e7b-ae84-c3a6622cc7d4/download/kuopion-ostolaskuaineisto-2022-avoin-data.xlsx",
+      "sha256": "06d89e8dd19feae0e870172c6ecb57750e9deaf213ff798448c71b1141f6cf65"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-178b326d.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/ca0ea3ca-5eb3-47c8-97eb-c9cf5ecedc43/download/ostolaskuaineisto-2024-kuopion-kaupunki-avoindata.xlsx",
+      "sha256": "e67a71c560addd9dc2b0f77a697b06dd8ec3cc825f94a7053262479fbbb7f4ac"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-bfc1e41f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/ce9c37f4-fd14-4e16-8d7d-c0f1afb2c300/download/kuopion-ostolaskut-2015-avoin-data-15082016.csv",
+      "sha256": "0382e32ca0435ba42cc2f0eac4dcd2dd8995b5ae2ee6d219e5a318a68cfe3bf3"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-b61c4631.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/db3ba91d-db40-4a01-b2ab-ee88b75980fa/download/kuopion-kaupungin-ostolaskut-2020-rajauksin.xlsx",
+      "sha256": "536999275c01e8e3dc4683167b0df60b60d23fb7ef93ff3a3bad7442ac9f0efe"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-4d7a6c3c.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/e4081719-6f96-44bc-a195-35a5411673e9/download/kuopio_2016_laskuaineisto_9_11_2017.xlsx",
+      "sha256": "2b6f0e6ae4aa6e4dffa6d652d59a2be5d191497bf14dd8817192a620819e202b"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-ab0fb596.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/e5bea59f-8fce-41f2-8007-4177ec0084c6/download/avoindata-ostolaskut-2021-avoin-data.xlsx",
+      "sha256": "5c781c939b16d38bca17eec6119daf647e3520ef578160f8b63357fe2fbf2672"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-166f8eb2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/ecc9125c-be02-40c0-b697-4f0e0afb3eeb/download/ostolaskuaineistokuopionkaupunki2014.xlsx",
+      "sha256": "bd10b0ae57774182b016dbb0767d7627af37bd0266cc2e78e2809067163ad500"
+    },
+    {
+      "publisher": "Kuopio",
+      "title": "Kuopion kaupungin ostolaskuaineisto 2012 - 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kuopion-kaupungin-ostolaskuaineisto",
+      "licence": "CC-BY-4.0",
+      "file": "kuopio-3061a8a2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/2c64ccce-6b70-42aa-aa55-b47cea048fe6/resource/fec94fab-1ed8-4a47-9a7e-2b67da3c6d50/download/ostolaskuaineistokuopionkaupunki2013.xlsx",
+      "sha256": "82b1e9662a3672efd05da2f0f0a31bf2ce13ba513a7a0fce8c997c6bb034bc3b"
     },
     {
       "publisher": "Kurikan kaupunki",
       "title": "Kurikan kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kurikan-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "kurikan_kaupunki.csv",
+      "file": "kurikan-kaupunki-34aeceeb.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e47c2fcb-a087-4635-94e1-18f7a0a56bcc/resource/0a612481-42a6-4d29-a715-e2e665b36499/download/ostolaskut2024_julkaistaan.csv",
+      "sha256": "d558bbba8467345d4f4ea9c813f54d755af565b91ac8b4926a2a810d3c6eabbf",
+      "credit": "Kurikan kaupunki on julkaissut tietoaineiston Kurikan kaupungin ostolaskut lisenssillä Creative Commons Attribution 4.0 International License."
+    },
+    {
+      "publisher": "Kurikan kaupunki",
+      "title": "Kurikan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kurikan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kurikan-kaupunki-3c4ccbec.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e47c2fcb-a087-4635-94e1-18f7a0a56bcc/resource/1b3fd299-9a32-4e87-8a96-e11bcb03915a/download/ostolaskut2022-valmis-korjattu.csv",
+      "sha256": "2327a075b47fd216bf1e4b42087daf7f9253a667f264512fc03958dfccb1ba49",
+      "credit": "Kurikan kaupunki on julkaissut tietoaineiston Kurikan kaupungin ostolaskut lisenssillä Creative Commons Attribution 4.0 International License."
+    },
+    {
+      "publisher": "Kurikan kaupunki",
+      "title": "Kurikan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kurikan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kurikan-kaupunki-b7c1f725.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/e47c2fcb-a087-4635-94e1-18f7a0a56bcc/resource/7811c0ab-927f-49d4-85ae-a58c7da793ba/download/ostolaskudata-2023.csv",
+      "sha256": "5a85c3b3242cdcf49f44698cf294966a566c4c72b78b178872fc1465e3d678bf",
+      "credit": "Kurikan kaupunki on julkaissut tietoaineiston Kurikan kaupungin ostolaskut lisenssillä Creative Commons Attribution 4.0 International License."
+    },
+    {
+      "publisher": "Kurikan kaupunki",
+      "title": "Kurikan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kurikan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kurikan-kaupunki-2978a41f.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/e47c2fcb-a087-4635-94e1-18f7a0a56bcc/resource/ef22180a-64f5-435f-899f-d8c1f2a5d90f/download/ostolaskut-2025-julk.csv",
       "sha256": "b181cd05f5601c5778aa7d9c11758ecc057209663e85826400e7c91897e314dc",
       "credit": "Kurikan kaupunki on julkaissut tietoaineiston Kurikan kaupungin ostolaskut lisenssillä Creative Commons Attribution 4.0 International License."
     },
     {
       "publisher": "Kustavi",
+      "title": "Kustavin kunnan ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/avoin-data",
+      "licence": "CC-BY-4.0",
+      "file": "kustavi-3fcbff50.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/40f485cb-2427-4779-83d9-d770abe8623c/resource/d1b38012-44a0-4c77-9485-c8b68bda385b/download/ostolaskujen-julkaisu-2023.csv",
+      "sha256": "985897d7736f688447891b82967fb275a2f223006b4153eb5fcfa241cb79a301"
+    },
+    {
+      "publisher": "Kustavi",
+      "title": "Kustavin kunnan ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/kustavin-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "kustavi-fe7c72f4.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/948e9565-e9df-4027-8db3-db4f8512ab2e/resource/39a2ffe5-fd84-44cd-9587-eff28192d64c/download/ostolaskut2024.csv",
+      "sha256": "ac084979088081459c566cd53bec503ac0ccc0ce927755a3d976a2d8fdd09164"
+    },
+    {
+      "publisher": "Kustavi",
       "title": "Kustavin kunnan ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/kustavin-kunta",
       "licence": "CC-BY-4.0",
-      "file": "kustavi.csv",
+      "file": "kustavi-b2175be2.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/9c67d744-cef0-4d1b-8780-3c9d37ab5a1b/resource/d0a482ee-37bb-46ce-838d-4144d530a727/download/ostolaskut-2025.csv",
       "sha256": "05a73431adbe4dd8c0e79604d47c627f41287f56dfdfbf4099d4d1b2165f0fd8"
     },
@@ -209,92 +1296,521 @@
       "title": "Lappeenrannan kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "lappeenranta.xlsx",
+      "file": "lappeenranta-ff385e1f.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/055617c5-bdc9-47bb-8371-e1d908488bbc/download/ostolaskudata-2022.xlsx",
+      "sha256": "b3b82b271db0de928ef676b5679132e749341b3da7859542fdec02662d7419dd"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-659ca885.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/0b82d4f7-55a2-4b37-aab8-66eef3b21f0a/download/ostolaskudata-2025.xlsx",
       "sha256": "174ed52194e7b6445bd771dff4e5b2a1c2131fc3b2af6a93dfaa92d282b137ed"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-66baa2e4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/149c8b06-4630-424e-9a61-8d5d4f2ee58f/download/lappeenrannan-kaupungin-ostolaskut-2020.xlsx",
+      "sha256": "5bd01ad6de081fa43ff43e28ca6e858ff3339c7dcbebea495cbd73dbe6c3cef7"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-be385059.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/2ea18416-bb9c-4688-9e03-03206aaf1e84/download/lappeenrannan-kaupungin-ostolaskut-2018.xlsx",
+      "sha256": "d08f3176248765a7cc7d03d96432e022441003b8142e507ca73c9e76566b5c27"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-d43e534e.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/6b791da3-1391-4d24-8317-c83a82295652/download/lappeenrannan-kaupungin-ostolaskut-2021.xlsx",
+      "sha256": "b36badeb3230c068a65f9007c7cc91421e7eeab5b8c52a9922bbe0f6b7c53088"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-822a0e58.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/77adaeba-e572-4a7e-b7ac-cb76cfb38ede/download/lappeenrannan-kaupungin-ostolaskut-2014-ilman-toiminimitietoja.xlsx",
+      "sha256": "4970e07f3b2763bceeb40fcf194b8d085cfb894468a13066855bd344390c6089"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-9b4636dd.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/7abe1cd2-104a-410c-8689-460692b19110/download/lappeenrannan-kaupungin-ostolaskut-2016-ei-toiminimitietoja.xlsx",
+      "sha256": "6d9fa06650785080491b2a0d93f9527272825fa8e2b5a937a6a1dd01ec3d5ed6"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-910cb218.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/a990c7dd-45c6-45ae-a99d-92575d12ab85/download/lappeenrannan-kaupungin-ostolaskut-2015-ilman-toiminimitietoja.xlsx",
+      "sha256": "22861847054f3326d596c61eb13174d3e740f48f92cb05d2c4d1cc0ad1eb28d2"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-6065e900.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/c3c6ca09-1fd7-4a65-ab2d-1763e2c8608b/download/lappeenrannan-kaupungin-ostolaskut-2019.xlsx",
+      "sha256": "12e3ed50b6fff7209f66cf5ff7a6f691c3dd6c515011c178cb1544309a6f3ed5"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-082e1cf9.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/e2d5b1c9-4182-4fc8-895c-f9ee5e6efd31/download/ostolaskudata-2023.xlsx",
+      "sha256": "8f058cbfd6cd3529b95aee7d4821fff943ec77389a7e41b3dc4530bf5734c196"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-0fa361f5.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/ede91f99-461b-4d89-9dd5-f59ab84be93f/download/lappeenrannan-kaupungin-ostolaskut-2017-ei-toiminimitietoja.xlsx",
+      "sha256": "639f4a7c9152cbc70f94fddde6690308dc729ab35b0193b335d665c537dd02e7"
+    },
+    {
+      "publisher": "Lappeenranta",
+      "title": "Lappeenrannan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lappeenrannan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "lappeenranta-84000330.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9f6eed3f-7777-4294-a51a-459009ff69b2/resource/f748ae25-1f76-40d1-953a-18c983394a12/download/ostolaskudata-2024.xlsx",
+      "sha256": "0dc5784be944116a88d95078e6d0c6389d1b4f8bfaa7ff42e615c787d0c59f21"
+    },
+    {
+      "publisher": "Lempäälä",
+      "title": "Lempäälän kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lempaalan-kunnan-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "lempaala-086717d4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/a17c12e8-24be-40d8-a740-115f3d67d2ad/resource/2c789545-4fb3-4140-b6fd-f1488bda78af/download/lempaalan-kunnan-ostolaskut-2021.xlsx",
+      "sha256": "0479a3a8cf7c3b5ba7afe20aaa7f92361fe16198d9d8da4aa903639cdb216fcd",
+      "credit": "Lempäälän kunnan ostolaskut by Lempäälä is licensed under a Creative Commons Attribution 4.0 International License."
+    },
+    {
+      "publisher": "Lempäälä",
+      "title": "Lempäälän kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lempaalan-kunnan-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "lempaala-99bf844a.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/a17c12e8-24be-40d8-a740-115f3d67d2ad/resource/4c63157b-2984-4a01-9eca-3214204238e1/download/ostolaskut-2022.xlsx",
+      "sha256": "33ac6f84f5309006b3b57075798ffd86da1b429412f795891d15acbc9278af7f",
+      "credit": "Lempäälän kunnan ostolaskut by Lempäälä is licensed under a Creative Commons Attribution 4.0 International License."
+    },
+    {
+      "publisher": "Lempäälä",
+      "title": "Lempäälän kunnan ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lempaalan-kunnan-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "lempaala-05074fc8.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8eeb1705-9361-4724-b510-bcc3c1e1faa5/resource/4d06f7c1-ca5d-4029-bba7-6859b15ee878/download/valmis_julkistus_2023.xlsx",
+      "sha256": "66f963dcbcffd503df26c74442ed347818978fc7b4835a05ad06c8ae6e535060",
+      "credit": "Datan on tuottanut Lempäälän kunta"
+    },
+    {
+      "publisher": "Lempäälä",
+      "title": "Lempäälän kunnan ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/lempaalan-kunnan-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "lempaala-3f685ec4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/0f0096b7-0f8c-4fc9-89ca-9d5404fa5e00/resource/832d2159-c4c5-45eb-b37d-abc740cf9807/download/ostolaskut-2024-julkaistavaversio.xlsx",
+      "sha256": "30c06072c53fa7ce0284530da4022e7c02e1a0f3f0706b33a3d0169c099451a2",
+      "credit": "Lempäälän kunta"
     },
     {
       "publisher": "Lempäälä",
       "title": "Lempäälän kunnan ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/lempaalan-kunnan-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "lempäälä.xlsx",
+      "file": "lempaala-c6895d36.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/6ed43b08-c731-4a59-84ef-06175dc78f72/resource/59206690-fa38-4348-ab6d-afb73fa6163f/download/lempaalan-kunnan-ostolaskut-2025.xlsx",
       "sha256": "668feacd921bffde5e9e7fa3d5fd65b73f6ab69a16c47bb8ba1535f3588e7e3f",
       "credit": "Lempäälän kunta"
     },
     {
       "publisher": "Lieto",
+      "title": "Liedon kaupungin ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kaupungin-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-42447deb.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/3bf27e44-4b2b-477a-85e8-91bc73c16def/resource/0eb47c8a-6693-497b-bde4-3974c1981e24/download/liedon-kaupungin-ostolaskut-2023.csv",
+      "sha256": "ba6f66c47abf079241228a43752e65325bad7d8344ae1a62b0c1debc35398946"
+    },
+    {
+      "publisher": "Lieto",
+      "title": "Liedon kaupungin ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-aa38b96d.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/4034a8eb-d8b9-4541-8d77-63ac03a6b71d/resource/cd575a36-4bc5-414a-b37f-f91683bddbc7/download/liedon-kaupungin-ostolaskut-2024.csv",
+      "sha256": "e1299b028b872d2330c829b93b5aaf534562fd6429664fa92e8a9147ebbef4bb"
+    },
+    {
+      "publisher": "Lieto",
       "title": "Liedon kaupungin ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kaupungin-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "lieto.csv",
+      "file": "lieto-b87a117b.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/1ddf2612-d2c0-438d-bb08-d92594633713/resource/051336e7-443e-4191-9df2-cf0c0b4b8f46/download/liedon-kaupungin-ostolaskut-2025.csv",
       "sha256": "f9b9526892a587331ed0d6fc8cd144f1f3ed6f60eb4ba8633592bf3832c640a2",
       "credit": "Datan on tuottanut Liedon kaupunki."
+    },
+    {
+      "publisher": "Lieto",
+      "title": "Liedon kunnan ostolaskut 2016",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kunnan-ostolaskut-2016",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-e7e03c6b.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/0d12cd44-93f7-42ce-910b-ed43d7ff5c39/resource/611e876a-0ddf-4274-8e7e-9b1093b20658/download/ostolaskut_lieto_2016.csv",
+      "sha256": "d0d32b23c8b848c67f9757c7c78739e8d9dad35292314d404ae2b5d88d40ea62"
+    },
+    {
+      "publisher": "Lieto",
+      "title": "Liedon kunnan ostolaskut 2017",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kunnan-ostolaskut-2017",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-a48fb98d.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/acc8d72d-16ae-4dcf-84ef-f7cc2be9791c/resource/633cca6f-aed2-48b2-9bb1-e6a2dc428582/download/liedon_kunta_ostolaskut_2017_csv.csv",
+      "sha256": "7967ebb7eac23451e9cbd13f66960f50c4c1465a7ffc6e68838728ae5ba70480"
+    },
+    {
+      "publisher": "Lieto",
+      "title": "Liedon kunnan ostolaskut 2018",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kunnan-ostolaskut-2018",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-f57e4906.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/ec0abaa1-16e2-41bc-bcdd-8a55ecebfdc2/resource/eada053a-5bbe-4ea6-a0c3-473824448ac7/download/liedon-ostolaskut_2018.csv",
+      "sha256": "52deb08ccd72e6724766f2621e78791199f40424099674d5eee5f096f496812f"
+    },
+    {
+      "publisher": "Lieto",
+      "title": "Liedon kunnan ostolaskut 2019",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kunnan-ostolaskut-2019",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-3e2116e8.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/d546a76c-8968-4760-8c35-1e0a61546fc3/resource/4a59fc8d-f92c-47b6-a72c-6acde4e4f953/download/ostolaskut-2019-1.csv",
+      "sha256": "b6e64336ee339d90d1992c43d9913fa43eb41c78a05ab677713f79cfcf7822ba"
+    },
+    {
+      "publisher": "Lieto",
+      "title": "Liedon kunnan ostolaskut 2020",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kunnan-ostolaskut-2020",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-a7947e64.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/3df179ef-816f-40c2-ad72-c165280ca5e5/resource/e2aca6ce-a581-4b9e-9855-764e05f632f3/download/ostolaskut-2020.csv",
+      "sha256": "521fc95a061eab1c6155115b0110d1c658fb00ca84c0bf658e584572128ffe44"
+    },
+    {
+      "publisher": "Lieto",
+      "title": "Liedon kunnan ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/liedon-kunnan-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "lieto-f0e3555f.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/62b9059c-d910-4a91-8d87-77aa0f5122a7/resource/a25640ad-1c70-4d23-b6c9-459f6a602c84/download/ostolaskut-2021.csv",
+      "sha256": "be127fd185c175f6b706e177aaab326b09a17cc103fff3e92143237553e9168b"
+    },
+    {
+      "publisher": "Limingan kunta",
+      "title": "Limingan kunnan ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/limingan-kunnan-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "limingan-kunta-9e2802db.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8e90d1bf-4dac-4953-b69e-3b6c1f11dc77/resource/6ca001a0-7c35-48e8-9a44-6a841a812883/download/limingan-kunta-ostolaskudata_2022.xlsx",
+      "sha256": "6811ec8cc67d884e59c7b9bf8a1bf702a676e1b3589fde2a69a7432bafbe39ae",
+      "credit": "Limingan kunnan ostolaskut 2022"
+    },
+    {
+      "publisher": "Limingan kunta",
+      "title": "Limingan kunnan ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/limingan-kunnan-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "limingan-kunta-ffed6913.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/24152f65-48fc-4b17-84cf-9fdc333fe261/resource/ae22e3a1-6889-4023-8345-4946316c4d40/download/limingan-kunta-ostolaskudata-2023.xlsx",
+      "sha256": "3c24130f7974012217f40d9ad69123905b018b19beb3469e4644720aff1ee5b5"
     },
     {
       "publisher": "Limingan kunta",
       "title": "Limingan kunnan ostolaskut 2024",
       "dataset": "https://avoindata.suomi.fi/data/dataset/limingan-kunnan-ostolaskut-2024",
       "licence": "CC-BY-4.0",
-      "file": "limingan_kunta.xlsx",
+      "file": "limingan-kunta-8b0fc398.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/8159392a-eda8-4a0c-a072-c77e6848ba51/resource/00cc9f8b-31b6-4b8c-a5e6-179a5b01ca65/download/ostolaskudata_2024_limingan_kunta.xlsx",
       "sha256": "fed5cbb2cd05a1f86fb991511baf65ebe74afecc6e628488233f1078c82193ef"
+    },
+    {
+      "publisher": "Marttila",
+      "title": "Marttilan kunnan ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/https-marttila-fi-tietoa-marttilasta-kyselyt-ja-tilastot",
+      "licence": "CC-BY-4.0",
+      "file": "marttila-2aaa308e.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/6ba62c96-b8c6-45c8-b3bf-e151a20595f0/resource/66e45ea1-ad1f-48e9-bd9a-a3dd34c325c3/download/ostolaskudata_2022_nettiin_.xlsx",
+      "sha256": "b7448fa1a2533e16e961fdc4b0a312b5f6a044b54ac793988458528245b42917"
+    },
+    {
+      "publisher": "Marttila",
+      "title": "Marttilan kunnan ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/marttilan-kunnan-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "marttila-c98c748d.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/4b349989-04bf-4abb-9059-bb8d4cdacae5/resource/e1c06bd9-89e9-4953-91ce-8660b37fc557/download/ostolaskudata_2021_marttilan_kunta_nettiin_.xlsx",
+      "sha256": "2c2836e2063077ffb3c066c838a55d02e2614824b4cd86f8301c7f4c31a24a57"
     },
     {
       "publisher": "Marttila",
       "title": "Marttilan kunnan ostolaskut 2023 ",
       "dataset": "https://avoindata.suomi.fi/data/dataset/marttilan-kunnan-ostolaskut-2023",
       "licence": "CC-BY-4.0",
-      "file": "marttila.xlsx",
+      "file": "marttila-b58bd319.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/4b891620-94a7-4cbd-adc0-d18be455a26b/resource/72bff08a-e6fc-4d4a-92be-b414b22cc8e5/download/ostolaskudata_marttilan_kunta.xlsx",
       "sha256": "32b9b3e455386c539ac9e43a769626c56e6755bcec5017f65913e97dae1052dc"
+    },
+    {
+      "publisher": "Masku",
+      "title": "Maskun kunnan ostolaskut 1-6/2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/maskun-kunnan-ostolaskut-1-6-2023",
+      "licence": "CC-BY-4.0",
+      "file": "masku-082623c6.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/f1267518-0b19-4f38-a47e-f8fb086c7c54/resource/8f369446-9da1-486c-90da-0dcc20f11385/download/ostolaskudata_06_2023_julkaisu_gdpr.xlsx",
+      "sha256": "04e164c3766d7be462b2dd6cfabec7d3fb883f6c4807717e83ad740ebc328560",
+      "credit": "Maskun kunta"
+    },
+    {
+      "publisher": "Masku",
+      "title": "Maskun kunnan ostolaskut 7-12/2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/maskun-kunnan-ostolaskut-7-12-2023",
+      "licence": "CC-BY-4.0",
+      "file": "masku-ddac3ddd.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/36c66315-6796-4742-87f0-790c850087c2/resource/1977284d-8781-4aca-aa27-64bc33e580d1/download/ostolaskudata-07_12_2023.xlsx",
+      "sha256": "2befc3167a49e9521c4ad5237dcbd667e7ace17212da98e8f342eedeb81cec3d",
+      "credit": "Datan on tuottanut Maskun kunta"
+    },
+    {
+      "publisher": "Merikarvia",
+      "title": "Merikarvian kunnan avoin ostolaskudata 1.1.-30.6.2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/merikarvian-kunnan-avoin-ostolaskudata-1-1-30-6-2024",
+      "licence": "CC-BY-4.0",
+      "file": "merikarvia-9eb67676.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/36324473-77a2-4d53-a9da-a8572882cf14/resource/e8cc4281-c57f-49b5-b954-290a983117ea/download/merikarvian-kunta-avoin-ostolaskudata-1.1.-30.6.2024.csv",
+      "sha256": "aeabfb74fc50bd1911e782b3b94fdbaec61761703633644ab6499db3ff937671"
+    },
+    {
+      "publisher": "Merikarvia",
+      "title": "Merikarvian kunnan avoin ostolaskudata 1.1.-30.6.2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/merikarvian-kunnan-avoin-ostolaskudata-1-1-30-6-2025",
+      "licence": "CC-BY-4.0",
+      "file": "merikarvia-a9fc0514.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/4504f172-fbe4-4525-95b0-17b5ee48c07e/resource/385e640a-e1c1-42f5-92e9-0f53777c3fcd/download/merikarvian-kunta-avoin-ostolaskudata-1.1.-30.6.2025.csv",
+      "sha256": "5ff824df54220e06e484056ebd6a7fe54f1446c194e3f0d50f781f61e0bbdd48"
     },
     {
       "publisher": "Merikarvia",
       "title": "Merikarvian kunnan avoin ostolaskudata 1.1.-30.6.2026",
       "dataset": "https://avoindata.suomi.fi/data/dataset/merikarvian-kunnan-avoin-ostolaskudata-1-1-30-6-2026",
       "licence": "CC-BY-4.0",
-      "file": "merikarvia.csv",
+      "file": "merikarvia-96f865c6.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/c10a49ed-4ae4-4983-bf69-77d5d80fe81c/resource/5b7991f0-5a31-4b8f-9de9-451d8b40e3fb/download/merikarvian-kunnan-ostolaskudata-1.1.-30.6.2026.csv",
       "sha256": "5aa6a0d170c570d0afa9d1247565eb08628345df003f72d50eac5b9913cf79b4"
+    },
+    {
+      "publisher": "Merikarvia",
+      "title": "Merikarvian kunnan avoin ostolaskudata 1.7.-31.12.2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/merikarvian-kunnan-avoin-ostolaskudata-1-7-31-12-2024",
+      "licence": "CC-BY-4.0",
+      "file": "merikarvia-187eee22.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/92b7436e-2ef8-470e-9c7c-92e48a3f39aa/resource/1c50f059-9990-43d7-af44-c3b180277db2/download/merikarvian-kunta-avoin-ostolaskudata-1.7.-31.12.2024.csv",
+      "sha256": "49c2703e0a3d590a14c0856e3a5aa2a2570bc0cfa277e45cb70cb63235419102"
+    },
+    {
+      "publisher": "Merikarvia",
+      "title": "Merikarvian kunnan avoin ostolaskudata 1.7.-31.12.2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/merikarvian-kunnan-avoin-ostolaskudata-1-7-31-12-2025",
+      "licence": "CC-BY-4.0",
+      "file": "merikarvia-103165a9.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/ad1286ab-2608-4b1b-918f-5e0a6b4ea589/resource/b167b8ad-71d6-4e1a-972d-e08ecb6385ba/download/merikarvian-kunnan-ostolaskudata-1.7.-31.12.2025.csv",
+      "sha256": "92dd105cf03e89ad2cc7b867f802f5de3e60d029f3d3b4863c9c1f7adc5a6e34"
+    },
+    {
+      "publisher": "Merikarvia",
+      "title": "Merikarvian kunnan ostolaskudata 01.01.2021 - 31.12.2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/merikarvian-kunnan-ostolaskudata",
+      "licence": "CC-BY-4.0",
+      "file": "merikarvia-f211ea1c.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/edef8d52-aabe-4594-ae6f-5c69affb3f11/resource/20e16557-ca93-47fb-aac0-c262473cd865/download/merikarvian-kunnan-ostolaskut-1.1.-31.12.2021_29.3.2021.csv",
+      "sha256": "c2b47156f59ed45cb6a679622c72adfc8ae796f5127f4db93bd0e3362f5b415b",
+      "credit": "Datan  tuottanut Merikarvian kunta"
+    },
+    {
+      "publisher": "Merikarvia",
+      "title": "Merikarvian kunnan ostolaskudata 1.1.2022-30.6.2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/merikarvian-kunnan-ostolaskudata-ii",
+      "licence": "CC0-1.0",
+      "file": "merikarvia-157d5c3e.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/44288f0c-80b2-49f6-bc11-68dd34d90c49/resource/542ab157-294d-4978-9fe3-2649ca4351d6/download/ostolaskut-1.1.-30.6.2022.csv",
+      "sha256": "a605b635edff3c90a00e84502a8ea60045ad92e32d99f30461f6680d1b40e5d5"
     },
     {
       "publisher": "Mikkeli",
       "title": "Mikkelin kaupungin ostolaskut 2021-2022",
       "dataset": "https://avoindata.suomi.fi/data/dataset/mikkelin-kaupungin-ostolaskut-2021-20",
       "licence": "CC-BY-4.0",
-      "file": "mikkeli.xlsx",
+      "file": "mikkeli-854f3be3.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/23b75475-c155-4a95-acd4-a65ee85b32f7/resource/718d67c8-af20-4e4f-a8b0-6e4d8137c49b/download/mikkelin-kaupunki-ostolaskudata-2022.xlsx",
       "sha256": "f487055ea6c4502be88dfe962d6fb714479e993e23d3e00abd029c8aeec21101",
       "credit": "Datan on tuottanut Mikkelin kaupunki."
     },
     {
       "publisher": "Mynämäki",
+      "title": "Mynamaen kunta.ostolaskut 1-.6.2026",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/avoindata-suomi-fi-data-fi-dataset-mynamaen-kunta-ostolaskut-1-6-2026",
+      "licence": "CC-BY-4.0",
+      "file": "mynamaki-f581ca3f.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8b16d30f-749c-42cf-a0ad-9f5b5f661a91/resource/795c72ed-406a-4315-8a40-a9a105f22dc2/download/ostolaskujulkaisu-mki-1.-6.2026.xlsx",
+      "sha256": "4afeef4ced76d1cba44bd29bcb59258e39e1ee6655cd0a1a48f1a7f90718254d"
+    },
+    {
+      "publisher": "Mynämäki",
+      "title": "Mynämäen kunta ostolaskut 7-12.2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mynamaen-kunta-ostolaskut-07-12-2024",
+      "licence": "CC-BY-4.0",
+      "file": "mynamaki-b37c3bfe.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/5d6e6469-c371-4e02-ad93-5920d7aa5a61/resource/d91da71d-80b5-473c-bda3-697b6bc02964/download/julkaistu-23.5.2025.xlsx",
+      "sha256": "34dcd0abeff7596cd325ddc4955e0911bdc2345c70dbbeb21cb0e6c6b6ce110e"
+    },
+    {
+      "publisher": "Mynämäki",
+      "title": "Mynämäen kunta ostolaskut 1-6.2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mynamaen-kunta-ostolaskut-1-6-2024",
+      "licence": "CC-BY-4.0",
+      "file": "mynamaki-b5ddc7a4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/297a6f2c-701d-4b37-9215-620be3ed03ee/resource/0cb64e76-db33-427f-998f-ed2333f60055/download/julkaistu-17.12.2024.xlsx",
+      "sha256": "61268ed9e13f1efeea90bbd5355f881cf55c08404f6301d815c17575f549237c",
+      "credit": "Mynämäen kunta"
+    },
+    {
+      "publisher": "Mynämäki",
       "title": "Mynämäen kunta.ostolaskut 2023",
       "dataset": "https://avoindata.suomi.fi/data/dataset/mynamaen-kunta-ostolaskut-2023",
       "licence": "CC0-1.0",
-      "file": "mynämäki.xlsx",
+      "file": "mynamaki-18a07f99.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/99a3cc2a-c088-4307-b1ea-b110f0465d5e/resource/15df8d49-379c-434f-bbfd-989439db0932/download/ostolaskudata-2023.xlsx",
       "sha256": "c68504ff975bc750f791089d305f7ff6550dcf51b7d7effbaddb7548bd3289ef"
+    },
+    {
+      "publisher": "Mynämäki",
+      "title": "Mynämäen kunta ostolaskut 7-12.2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mynamaen-kunta-ostolaskut-7-12-2025",
+      "licence": "CC-BY-4.0",
+      "file": "mynamaki-d3f81a83.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/266a5850-7eee-4b4f-b23a-29b393bd71fd/resource/3aa4d258-f4c7-4de5-99b1-ff7f472cb3d9/download/ostolaskujulkaisu-7-12.25.xlsx",
+      "sha256": "8f642a411f0b19f03d141bdb2fae21503228a5d42795fc17ffba1dee1ed463e8"
+    },
+    {
+      "publisher": "Mynämäki",
+      "title": "Mynämäen kunta ostolaskut 1-6.2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mynamaki-fi-mynamaen-kunnan-ostolaskut-on-julkaistu-avoindata-fi-palvelussa",
+      "licence": "CC-BY-4.0",
+      "file": "mynamaki-401cd0a0.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/e1b4ecf2-d112-492d-be60-8eedf8c73478/resource/b206707e-7cf3-4deb-9ceb-207f44b06436/download/julkaistu-15.9.2025.xlsx",
+      "sha256": "f5ae039a8204cd515eff77384c7b9cf9c67a4c90505f9ac4cf18f675f1573221"
     },
     {
       "publisher": "Mänttä-Vilppulan kaupunki",
       "title": "Mänttä-Vilppulan kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/mantta-vilppulan-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "mänttä_vilppulan_kaupunki.xlsx",
+      "file": "mantta-vilppulan-kaupunki-2c2245f3.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/0be1b2ee-6b44-4d89-a656-71abf4ec8dfc/resource/0129781a-ca27-4676-8530-ba2db4e64f5e/download/ostolaskut_2025.xlsx",
+      "sha256": "88736b8f8e28562c18e29be88af0f6c68809027a4a79ddbfe1c172243297d657",
+      "credit": "Datan on tuottanut Mänttä-Vilppulan kaupunki."
+    },
+    {
+      "publisher": "Mänttä-Vilppulan kaupunki",
+      "title": "Mänttä-Vilppulan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mantta-vilppulan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "mantta-vilppulan-kaupunki-f6723f00.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/0be1b2ee-6b44-4d89-a656-71abf4ec8dfc/resource/2dda0844-6b4e-4393-83be-8ecdd82c9f99/download/ostolaskut_1-3_2026.xlsx",
+      "sha256": "3f6ae72cd86bc78362f7fb3e0c24ab8bf84e188df5d9d2e655c62fbbc46efa08",
+      "credit": "Datan on tuottanut Mänttä-Vilppulan kaupunki."
+    },
+    {
+      "publisher": "Mänttä-Vilppulan kaupunki",
+      "title": "Mänttä-Vilppulan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mantta-vilppulan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "mantta-vilppulan-kaupunki-d1c07355.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/0be1b2ee-6b44-4d89-a656-71abf4ec8dfc/resource/5f0c72c8-5861-4a19-8399-7ea789603a8e/download/ostolaskut_7-9_2026.xlsx",
       "sha256": "998075e1b77dd632ba1966d9b786af92c048ad3576340084e998bc6539304584",
       "credit": "Datan on tuottanut Mänttä-Vilppulan kaupunki."
+    },
+    {
+      "publisher": "Mänttä-Vilppulan kaupunki",
+      "title": "Mänttä-Vilppulan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mantta-vilppulan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "mantta-vilppulan-kaupunki-805a8a0e.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/0be1b2ee-6b44-4d89-a656-71abf4ec8dfc/resource/66fffed9-c60e-46f8-93c6-355100781346/download/ostolaskut_2023.xlsx",
+      "sha256": "e20aa44315d27d8a99063a4d8d57fb4023e9831801433c0e99b216e5b1b86d63",
+      "credit": "Datan on tuottanut Mänttä-Vilppulan kaupunki."
+    },
+    {
+      "publisher": "Mänttä-Vilppulan kaupunki",
+      "title": "Mänttä-Vilppulan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mantta-vilppulan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "mantta-vilppulan-kaupunki-6c4db5e2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/0be1b2ee-6b44-4d89-a656-71abf4ec8dfc/resource/c69a2c84-18b9-4875-a797-a55cbe1f2460/download/ostolaskut_4-6_2026.xlsx",
+      "sha256": "69396184e177556a7e1bac3f2870f33d407b27ab0e511a98776f6895416e446a",
+      "credit": "Datan on tuottanut Mänttä-Vilppulan kaupunki."
+    },
+    {
+      "publisher": "Mänttä-Vilppulan kaupunki",
+      "title": "Mänttä-Vilppulan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/mantta-vilppulan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "mantta-vilppulan-kaupunki-2b8648f4.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/0be1b2ee-6b44-4d89-a656-71abf4ec8dfc/resource/c86219a6-d226-46d5-b03a-79fa2e622b9b/download/ostolaskut_2024.xlsx",
+      "sha256": "22eafaab4b3d8702b81ad000b761a194794d77980958063c71f50ae9f313b23f",
+      "credit": "Datan on tuottanut Mänttä-Vilppulan kaupunki."
+    },
+    {
+      "publisher": "Naantali",
+      "title": "Naantalin kaupungin ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/naantalin-kaupungin-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "naantali-cd6765bf.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/532c80b1-543c-409b-a017-578f32065ba1/resource/c87b4b6e-1399-4abe-b9f6-c8e6eb9c5322/download/naantalin_kaupungin_ostolaskut_2021.xlsx",
+      "sha256": "34d1765cf43a5f1f605f5a76686700716560fec4a504fe4a6cdf9a92b6d6c4b9",
+      "credit": "Lähde: Naantalin kaupungin ostolaskut 2021. Aineiston ylläpitäjä on Naantalin kaupunki. Aineisto on ladattu avoindata.fi-palvelusta lisenssillä Creative Commons Nimeä 4.0."
     },
     {
       "publisher": "Naantali",
       "title": "Naantalin kaupungin ostolaskut 2022",
       "dataset": "https://avoindata.suomi.fi/data/dataset/naantalin-kaupungin-ostolaskut-2022",
       "licence": "CC-BY-4.0",
-      "file": "naantali.xlsx",
+      "file": "naantali-7b3ce82d.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/38a01ef2-a277-43e7-9e90-1e913a9cb5da/resource/47651ed4-5341-41b6-8e4d-3fb9b64e0a8a/download/naantalin-kaupungin-ostolaskut-v.-2022.xlsx",
       "sha256": "806395ce7f24ca57fd02b585fd260a903abb7c3a98ae6e4e986451ab1917f639"
     },
@@ -303,34 +1819,135 @@
       "title": "Oripään kunnan ostolaskut 2023",
       "dataset": "https://avoindata.suomi.fi/data/dataset/oripaan-kunnan-ostolaskut-2023",
       "licence": "CC-BY-4.0",
-      "file": "oripään_kunta.xlsx",
+      "file": "oripaan-kunta-dd50c6d7.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/6c870fee-4985-4bfa-b1f2-ced54280ed68/resource/d1c3f59a-8a25-4b28-afca-c04820bec53f/download/ostolaskut_2023_aineisto_04092024_julkaisu.xlsx",
       "sha256": "de6c5e846526abf2f33d233fca61b80646360cf544bdb9a728f7669353ab53b8"
+    },
+    {
+      "publisher": "Oripään kunta",
+      "title": "Oripään kunnan ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/oripaan-kunta",
+      "licence": "CC-BY-4.0",
+      "file": "oripaan-kunta-0596267c.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/8a821953-3de4-4770-aa1c-fe99cff47d4e/resource/67e3d2c3-93c3-4374-8991-34e0cae68324/download/oripaa-ostolaskut_2022.csv",
+      "sha256": "6dca26fca9292f4672944109d3dab24991fa9b8873e37594c63f5eee8a338ab6"
     },
     {
       "publisher": "Oulu",
       "title": "Oulun kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/oulun-kaupungin-ostolaskut_",
       "licence": "CC-BY-4.0",
-      "file": "oulu.xlsx",
+      "file": "oulu-b2ee43bb.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/4a9dfb58-c1e9-4ff5-8603-b5aaab1b3b82/resource/47ef0acf-48ec-497e-a618-668ffa12dac5/download/ostolaskudata_2022_oulun-kaupunki.xlsx",
+      "sha256": "91b48d75aaa1b5f96f06cdcac18c6c254b96b25381b39780b6efc7bb36894bfa"
+    },
+    {
+      "publisher": "Oulu",
+      "title": "Oulun kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/oulun-kaupungin-ostolaskut_",
+      "licence": "CC-BY-4.0",
+      "file": "oulu-d7a46785.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/4a9dfb58-c1e9-4ff5-8603-b5aaab1b3b82/resource/68b07986-52f2-4f48-aeca-cfc39d5ec623/download/ostolaskudata_2024.xlsx",
+      "sha256": "69a4a0e1c7632e85641b2880e08aacb4574085d73318e2a255e226fac2224d7a"
+    },
+    {
+      "publisher": "Oulu",
+      "title": "Oulun kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/oulun-kaupungin-ostolaskut_",
+      "licence": "CC-BY-4.0",
+      "file": "oulu-2b9888a4.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/4a9dfb58-c1e9-4ff5-8603-b5aaab1b3b82/resource/901dcc7c-5967-45a2-8af0-6d2323bbdb8e/download/ostolaskudata_2025.xlsx",
       "sha256": "28478f514a5e5a0133578198dffd57bc1424576748d9ade7cc5ab13d8e3522e3"
+    },
+    {
+      "publisher": "Oulu",
+      "title": "Oulun kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/oulun-kaupungin-ostolaskut_",
+      "licence": "CC-BY-4.0",
+      "file": "oulu-32806e6a.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/4a9dfb58-c1e9-4ff5-8603-b5aaab1b3b82/resource/9399f4fc-1dff-421b-9977-66d8202a97dd/download/ostolaskudata_2021_oulunkaupunki.csv",
+      "sha256": "0d25f263ad99972091cff34541fc0bfb7f2ad4f677ead00e2c9e67f9fb418e6b"
+    },
+    {
+      "publisher": "Oulu",
+      "title": "Oulun kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/oulun-kaupungin-ostolaskut_",
+      "licence": "CC-BY-4.0",
+      "file": "oulu-d15b6e28.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/4a9dfb58-c1e9-4ff5-8603-b5aaab1b3b82/resource/fda33938-280b-4dab-a132-4c00f7301f87/download/ostolaskudata_2023.csv",
+      "sha256": "3c4cb1f4781fd09788eb3b17af32c417c23b00f2b54a80c4b8ac501b16b0d26c"
+    },
+    {
+      "publisher": "Pohjois-Savon hyvinvointialue",
+      "title": "Pohjois-Savon hyvinvointialueen ostolaskudata 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/pohjois-savon-hyvinvointialueen-ostolaskudata-2023",
+      "licence": "CC-BY-4.0",
+      "file": "pohjois-savon-hyvinvointialue-b7c85d43.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/91ee7910-dbf6-4d42-8d03-9cb24af87733/resource/c6bbac57-373d-4408-96e2-59a9f1671230/download/ostolaskut_avoindata_2023.xlsx",
+      "sha256": "7b0dc3e2519129e29d9f64046097b9438c111d53c486a3db1d563dc8e749d696"
+    },
+    {
+      "publisher": "Pohjois-Savon hyvinvointialue",
+      "title": "Pohjois Savon hyvinvointialueen ostolaskudata 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/pohjois-savon-hyvinvointialueen-ostolaskudata-2024",
+      "licence": "CC-BY-4.0",
+      "file": "pohjois-savon-hyvinvointialue-f4547f96.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/71a4cbc0-c216-406e-ab4f-6eb9ce22911d/resource/1eb9c09d-5dd6-46a5-952f-61c9b59ed459/download/ostolaskut_avoindata_2024.xlsx",
+      "sha256": "285b988900792aec96c2cb42591cd94092879c74252a57694d9dd8cb114d429f"
     },
     {
       "publisher": "Pohjois-Savon hyvinvointialue",
       "title": "Pohjois Savon hyvinvointialueen ostolaskudata 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/pohjois-savon-hyvinvointialueen-ostolaskudata-2025",
       "licence": "CC-BY-4.0",
-      "file": "pohjois_savon_hyvinvointialue.xlsx",
+      "file": "pohjois-savon-hyvinvointialue-f7dcc247.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/fdd790aa-ca19-4779-a197-b40903db6320/resource/bbfb938c-2559-4be9-9380-f31942617c47/download/ostolaskut_avoindata_2025_korjattu.xlsx",
       "sha256": "8098a90087db989102c2a454408b5eded020f2993839b5302d342de8cd2bf82e"
+    },
+    {
+      "publisher": "Raahen kaupunki",
+      "title": "Raahen kaupungin ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/raahen-kaupungin-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "raahen-kaupunki-d7f39eac.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/31822127-1522-41aa-9cda-b95a3c237e2b/resource/6c3f5987-14b8-417b-917e-90d271c8146d/download/raahen-kaupungin-ostolaskut-2021.xlsx",
+      "sha256": "11eabceb9aa4732bfdd07e229b0709a30da9a90166830fb203e2a8bf7f65218e"
+    },
+    {
+      "publisher": "Raahen kaupunki",
+      "title": "Raahen kaupungin ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/raahen-kaupungin-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "raahen-kaupunki-7e697198.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/1576c784-20a2-4ccb-8d4b-167559d55f8f/resource/12c4f815-7998-431b-b3a0-a531c9f1c7be/download/raahen-kaupungin-ostolaskut-2022.xlsx",
+      "sha256": "67b529ddf57d4ba073a63ca3d25f10472e9f80668a1ab43da9f79b9cf8fb3e15",
+      "credit": "Raahen kaupungin ostolaskut 2022"
+    },
+    {
+      "publisher": "Raahen kaupunki",
+      "title": "Raahen kaupungin ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/raahen-kaupungin-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "raahen-kaupunki-4ed8eef1.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/a4661be7-5cb5-42a4-8463-4d7ac9597fab/resource/de2ac19d-a4be-46bb-952b-a820622e2c21/download/raahen-kaupungin-ostolaskut-2023.xlsx",
+      "sha256": "2993dc51c9a888a160e2699dd17e7a1b49483348890e7de1ff392077a88f42df"
+    },
+    {
+      "publisher": "Raahen kaupunki",
+      "title": "Raahen kaupungin ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/raahen-kaupungin-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "raahen-kaupunki-c7d77618.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/086a412e-1c94-4a83-b496-94389bd1ce74/resource/f8eb36a2-b00b-4f57-8102-a769740bbd60/download/ostolaskudata_2024_10.xlsx",
+      "sha256": "e03f174a06e5f43ac238946563d111db4ad2e63e5a608ea719c122a7f6d24685",
+      "credit": "Aineisto on ladattu avoindata.fi-palvelusta lisenssillä Creative Commons Nimeä 4.0."
     },
     {
       "publisher": "Raahen kaupunki",
       "title": "Raahen kaupungin ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/raahen-kaupungin-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "raahen_kaupunki.xlsx",
+      "file": "raahen-kaupunki-51e488f3.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/c7de1903-dc8a-4182-a45d-a612873e2cd8/resource/b5f0d285-7e66-4461-98cf-ac4a9db416e1/download/raahen-kaupungin-ostolaskut-2025.xlsx",
       "sha256": "8b509b563df3955290af09bbc5b6296612fd153a612bffd0c80b65a1efd7f9ba",
       "credit": "Aineisto on ladattu avoindata.fi-palvelusta lisenssillä Creative Commons Nimeä 4.0."
@@ -340,17 +1957,65 @@
       "title": "Rantasalmen kunnan ostolaskut 2021",
       "dataset": "https://avoindata.suomi.fi/data/dataset/rantasalmen-kunnan-ostolaskut-2021",
       "licence": "CC-BY-4.0",
-      "file": "rantasalmi.xlsx",
+      "file": "rantasalmi-faba9423.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/5a618662-f294-4737-8885-9bd0c2f841ea/resource/28642e86-4797-40bc-8a2e-b075a7b52410/download/rantasalmen-kunnan-ostolaskut-2021-kunta-ja-vv-suodatettu.xlsx",
       "sha256": "f9d7a48fb012dcdb4cddd61be7e652814a90b80ff4fc7f51db8f74da7191beb1",
       "credit": "Datan on tuottanut Rantasalmen kunta"
+    },
+    {
+      "publisher": "Rantasalmi",
+      "title": " Rantasalmen kunnan ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/rantasalmen-kunnan-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "rantasalmi-0069d16d.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/843c6065-62bd-4865-99b9-d5a1d86af37d/resource/2ba3e526-2a1b-40da-91e7-d1a84fbf9a51/download/rantasalmen-kunnan-ostolaskut-2022-suodatettu.xlsx",
+      "sha256": "1d63643ca665d0d2569f0bbc341f1a30cf681f6176b80884cc0ba25a7a99ebcb",
+      "credit": "Datan on tuottanut Rantasalmen kunta."
+    },
+    {
+      "publisher": "Rantasalmi",
+      "title": "Rantasalmen kunnan ostolaskut 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/rantasalmen-kunnan-ostolaskut-2025",
+      "licence": "CC-BY-4.0",
+      "file": "rantasalmi-795d1a53.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/60f76a43-0448-4882-8cf0-46b693c5f10e/resource/d5134041-671e-4a5e-bf08-d52bc601168d/download/efina-ostolaskudata-2025.xlsx",
+      "sha256": "6d3e68788436cd2a98826a0602840a166b95fa8a0c2c11172d842e32e368c0f8",
+      "credit": "Datan on tuottanut Rantasalmen kunta"
+    },
+    {
+      "publisher": "Rantasalmi",
+      "title": " Rantasalmen kunnan ostolaskut 4-12/2020",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/rantasalmen-kunnan-ostolaskut-4-12-2020",
+      "licence": "CC-BY-4.0",
+      "file": "rantasalmi-c5706534.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/08d2d647-f557-47aa-a079-51823e833795/resource/c165b982-8fb5-4e62-bcac-0f0ea475dca4/download/rantasalmen-kunnan-ostolaskut-4-12-2020-suodatettu.xlsx",
+      "sha256": "1b403f5317a42f8b71ffe872297010083dc57d51065be95b2553bb21a35cea41"
+    },
+    {
+      "publisher": "Rantasalmi",
+      "title": "Rantasalmen kunnan vesi- ja viemärilaitoksen ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/rantasalmen-kunnan-vesi-ja-viemarilaitoksen-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "rantasalmi-2b5b19ec.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/361c29e3-ba5e-4296-80bc-edcef3ae75a0/resource/9e54dd1a-a716-472f-bed1-f54a294790f7/download/rantasalmen-kunnan-vesi-ja-viemarilaitoksen-ostolaskut-2022-suodatettu.xlsx",
+      "sha256": "b328aaf1d256d505ca72504d85381ddcd5485461643536590fd678f65458e85e",
+      "credit": "Datan on tuottanut Rantasalmen kunta."
+    },
+    {
+      "publisher": "Rantasalmi",
+      "title": "rantasalmenkunta_ostolaskudata2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/rantasalmenkunta_ostolaskudata2024",
+      "licence": "CC-BY-4.0",
+      "file": "rantasalmi-8cb258c1.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/5c0a1821-f524-424c-89e7-80761f987330/resource/58540c7d-9e93-41a8-9f71-e7df3ad03baf/download/ostolaskut-kunta-2024-koko-setti.csv",
+      "sha256": "cb12ee61baf1bc0a20c3b3ce9967b16fcd54d582deb8258e38e46418b4be1dd4"
     },
     {
       "publisher": "Rusko",
       "title": "Ruskon ostolaskudata 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/ruskon-ostolaskudata-2025",
       "licence": "CC-BY-4.0",
-      "file": "rusko.xlsx",
+      "file": "rusko-ae09af71.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/b2a77270-e993-4f2b-9517-0f2b53f6052d/resource/c7ac3959-f880-4d63-be42-adc35f7e73c1/download/2025-udp-suppea-ostolaskujulkaisu.xlsx",
       "sha256": "18f6483b6bf61ba55056b2c28277f8d960f4b0afa373bc9f9bc87232cfb85176"
     },
@@ -359,9 +2024,39 @@
       "title": "Salon kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/salon-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "salo.xlsx",
+      "file": "salo-b54e154a.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/36d08676-a7f9-4345-8ad3-028281ebc1cb/resource/53489f6e-0ea0-48bf-8b35-48b24f4d3d88/download/salon-kaupungin-ostolaskut-ajalta-1.7.-31.12.2023.xlsx",
+      "sha256": "c8e5bebae4f1fc2261cd4ff29670a55774a841ea504fcfd4ecd0f8cfb01ca65e",
+      "credit": "Datan on toimittanut Salon kaupunki"
+    },
+    {
+      "publisher": "Salo",
+      "title": "Salon kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/salon-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "salo-9553a44b.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/36d08676-a7f9-4345-8ad3-028281ebc1cb/resource/69ac278c-735e-40bc-9f9e-b2966768dc42/download/salon-kaupungin-ostolaskut-ajalta-1.1.-31.12.2025.xlsx",
       "sha256": "6532fb7348f2c0cb9f50e4c9d7dce595dcbedfc17b4faac55130c71c3de3b1f7",
+      "credit": "Datan on toimittanut Salon kaupunki"
+    },
+    {
+      "publisher": "Salo",
+      "title": "Salon kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/salon-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "salo-512adea9.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/36d08676-a7f9-4345-8ad3-028281ebc1cb/resource/937c24d0-6c32-4c23-ad12-e418ac0a6c42/download/salon-kaupungin-ostolaskut-ajalta-1.1.-31.12.2024.xlsx",
+      "sha256": "258afa3cad485babe03443a2b9fe0756d9631c2735146bc5aed375e0bde1299e",
+      "credit": "Datan on toimittanut Salon kaupunki"
+    },
+    {
+      "publisher": "Salo",
+      "title": "Salon kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/salon-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "salo-57b57f7e.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/36d08676-a7f9-4345-8ad3-028281ebc1cb/resource/adaae328-f242-4f9e-9696-ad90e8faa94e/download/salon-kaupungin-ostolaskudata-1.1.2023-30.6.2023.xlsx",
+      "sha256": "a5cd4079efe3db2e83341a92ff65bb2e43eec5e3822e95f94b9859aca2b668ab",
       "credit": "Datan on toimittanut Salon kaupunki"
     },
     {
@@ -369,25 +2064,153 @@
       "title": "Savonlinnan kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/savonlinnan-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "savonlinna.csv",
+      "file": "savonlinna-2143cccc.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/c321e2eb-d120-4f64-8806-ec245ae028eb/resource/1f1c514c-b329-4ced-8c18-2b2d8ad75dbe/download/savonlinnan-kaupungin-ostolaskut-2024.csv",
+      "sha256": "ddf75d2dbecb17ada348a434a122bcdc4d6e7cfa59c6303f3f499e7b6871dd4f"
+    },
+    {
+      "publisher": "Savonlinna",
+      "title": "Savonlinnan kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/savonlinnan-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "savonlinna-26427294.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/c321e2eb-d120-4f64-8806-ec245ae028eb/resource/78741b9f-3408-422c-bcbe-b23d5b921a37/download/savonlinnan-kaupungin-ostolaskut-2025.csv",
       "sha256": "12a329e13d59dca57801620cbd66fa21cbe5f52c93e463a03908e047b8b02904"
+    },
+    {
+      "publisher": "Siikalatva",
+      "title": "Siikalatvan kunnan ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siikalatvan-kunnan-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "siikalatva-ee3fb859.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/1238cf3c-ae5f-4207-b0db-5cf789c646aa/resource/43aeb84a-4e80-4d77-bb4c-8c96a6c7b229/download/siikalatva-2024.csv",
+      "sha256": "243d27203ceb136f5a42b007eb5bff3f27f241ed13a744d38d9d367a45b23d06"
     },
     {
       "publisher": "Siikalatva",
       "title": "Siikalatvan kunnan ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/siikalatvan-kunnan-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "siikalatva.csv",
+      "file": "siikalatva-ce9bba2b.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/4cac05ff-fa7d-471e-841a-359dbe6489c5/resource/13aa3cdf-538f-46ec-b3bd-47a4279e1bfb/download/siikalatva2025.csv",
       "sha256": "99ac4d10d786d91767728e2330af833e7722a1c0a865f94eae898a01b750e2a2"
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2020",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2020",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-5fc55f69.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/172cef26-f27d-4c6b-babb-1aa1fd0c9f1b/resource/358083b2-fa37-40f3-8794-ba9f09f9ed1e/download/siilinjarvi_ostolaskut_2020.csv",
+      "sha256": "d943ffe61120f7be11eeb3ba21def874bba8d714e11b42163c517aae179f2ce9",
+      "credit": "Datan on tuottanut Siilinjärven kunta"
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2020",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2020",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-1c72514b.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/172cef26-f27d-4c6b-babb-1aa1fd0c9f1b/resource/421e5d10-fdde-411e-bd4b-ea0722b6287a/download/siilinjarvi_ostolaskut_2020.xlsx",
+      "sha256": "45f45723372790c848116d8333955fd076eb6a6f1c7f17ebc1a1eb5df696744c",
+      "credit": "Datan on tuottanut Siilinjärven kunta"
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-5da6a9a4.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/feacca8d-8079-468e-902a-33585b9a36f2/resource/5d0feeff-2198-4dd9-978c-20531b84ec8a/download/siilinjarvi_ostolaskut_2021.csv",
+      "sha256": "721829b98579e1d68c20a0caaed0ebc5f4fb601a95138eb103e426cb005fb469",
+      "credit": "Datan hyödyntäjän tulee aina mainita mistä alkuperäislähteestä tiedot on saatu, tarjottava linkki lisenssiin sekä kerrottava, jos dataan on tehty muutoksia. CC BY 4.0 -lisenssillä varustettua dataa voi kuitenkin käyttää vapaasti.\r\nSiilinjärven kunta ei ole vastuussa menetyksistä, oikeudenkäynneistä, vaateista, kanteista, vaatimuksista, tai kustannuksista taikka vahingosta, olivat ne mitä tahansa tai aiheutuivat ne sitten miten tahansa, jotka johtuvat joko suoraan tai välillisesti yhteydestä Siilinjärven kunnan julkaisemaan avoimeen dataan tai Siilinjärven kunnan julkaiseman avoimen datan käytöstä."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-b265ee6f.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/feacca8d-8079-468e-902a-33585b9a36f2/resource/a7b35ae2-e7e0-4a7b-8af9-94e9694640f6/download/siilinjarvi_ostolaskut_2021.xlsx",
+      "sha256": "455e367eed686b597572fb9f349dac8f3e86a68eecbe2ebef72eb52ff042ea22",
+      "credit": "Datan hyödyntäjän tulee aina mainita mistä alkuperäislähteestä tiedot on saatu, tarjottava linkki lisenssiin sekä kerrottava, jos dataan on tehty muutoksia. CC BY 4.0 -lisenssillä varustettua dataa voi kuitenkin käyttää vapaasti.\r\nSiilinjärven kunta ei ole vastuussa menetyksistä, oikeudenkäynneistä, vaateista, kanteista, vaatimuksista, tai kustannuksista taikka vahingosta, olivat ne mitä tahansa tai aiheutuivat ne sitten miten tahansa, jotka johtuvat joko suoraan tai välillisesti yhteydestä Siilinjärven kunnan julkaisemaan avoimeen dataan tai Siilinjärven kunnan julkaiseman avoimen datan käytöstä."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-c33a5c2d.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/081726e3-fbb3-4241-a9c9-fb016610c5bf/resource/4264289e-e0fd-4aa6-ad55-76cb93fbecbc/download/siilinjarvi_ostolaskut_2022.xlsx",
+      "sha256": "c35229e5d805567b7ba2a85ff53d84f4de8b2367113ad8a7945c88431e12f69c",
+      "credit": "Datan on tuottanut Siilinjärven kunta."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-31eba02c.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/081726e3-fbb3-4241-a9c9-fb016610c5bf/resource/4e6a9ce0-330e-4561-a18a-e7100529c96d/download/siilinjarvi_ostolaskut_2022.csv",
+      "sha256": "1ead540e85d3987751f08d6ef03d595e11c3c31f8f906a4aaf42d5c5a85fab7c",
+      "credit": "Datan on tuottanut Siilinjärven kunta."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-47c17c1d.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/8c26154d-b878-40c9-8a60-2c19d71cea4e/resource/09040cc6-b4fc-4b62-997c-7929a4b41d87/download/siilinjarvi_ostolaskut_2023.csv",
+      "sha256": "f8a2be2bad5199c5a1f13e7821c0f057110c352238ff272e7cafe00ef5db19a3",
+      "credit": "Datan on tuottanut Siilinjärven kunta. Ilmoitetut tiedot eivät sido kuntaa mitenkään."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-c29917c1.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8c26154d-b878-40c9-8a60-2c19d71cea4e/resource/e96accf6-384d-4dc4-b76b-97c29ba2c0fd/download/siilinjarvi_ostolaskut_2023.xlsx",
+      "sha256": "a7c2f3f0a4f61ab74d9a17f5c6fde9f1aba78cc0432ac9e6e9375ec090c15929",
+      "credit": "Datan on tuottanut Siilinjärven kunta. Ilmoitetut tiedot eivät sido kuntaa mitenkään."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-8b6e77b2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/9630e14f-8e81-46ea-b427-d179120cfe91/resource/5e967b4b-ab3b-42f4-96d6-c630558c157b/download/siilinjarvi_ostolaskut_2024.xlsx",
+      "sha256": "f0b4bbf90bcd0a0f22be644f2947f0b124e52b4f2cb34cf8fc98b36d55227183",
+      "credit": "Datan on tuottanut Siilinjärven kunta. Ilmoitetut tiedot eivät sido kuntaa mitenkään."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-401fe700.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/9630e14f-8e81-46ea-b427-d179120cfe91/resource/7610498c-f417-4f2e-a0ad-b5674c77c3d7/download/siilinjarvi_ostolaskut_2024.csv",
+      "sha256": "a6b0af62a0ab5ab364b045a7b4e6db03fba6bd29caf7839ebacb1f9461ae3819",
+      "credit": "Datan on tuottanut Siilinjärven kunta. Ilmoitetut tiedot eivät sido kuntaa mitenkään."
     },
     {
       "publisher": "Siilinjärven kunta",
       "title": "Siilinjärven kunta ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "siilinjärven_kunta.csv",
+      "file": "siilinjarven-kunta-70301668.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/7fa366a5-aba6-40b4-8461-eeaa245e6533/resource/511fc358-fd70-4db1-80de-9e907b0d4f50/download/siilinjarvi-ostolaskut-2025.xlsx",
+      "sha256": "c41686f33eaeeb0e14aeadd50e5fc0cd699db40b3ab86e178fd522ef12f9d279",
+      "credit": "Datan on tuottanut Siilinjärven kunta. Ilmoitetut tiedot eivät sido kuntaa mitenkään."
+    },
+    {
+      "publisher": "Siilinjärven kunta",
+      "title": "Siilinjärven kunta ostolaskut 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/siilinjarven-kunta-ostolaskut-2025",
+      "licence": "CC-BY-4.0",
+      "file": "siilinjarven-kunta-af5b9627.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/7fa366a5-aba6-40b4-8461-eeaa245e6533/resource/f0275803-5907-4a03-b6c7-4dadc9dc8811/download/siilinjarvi-ostolaskut-2025.csv",
       "sha256": "c25d24f767e895697db313fc133da36ea3a7fae8e02ebe961054ba5ad4a5788f",
       "credit": "Datan on tuottanut Siilinjärven kunta. Ilmoitetut tiedot eivät sido kuntaa mitenkään."
@@ -397,18 +2220,84 @@
       "title": "Sipoon kunnan ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/sipoon-kunnan-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "sipoo.csv",
+      "file": "sipoo-f1a66702.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/798f86a9-e5be-4355-b289-82b0f0e7fb1f/resource/43d69db6-b427-4f8e-937f-bdb8e6a03e4d/download/sipoon-kunnan-ostolaskut-2022.csv",
+      "sha256": "e680bc4535a263bb2ab48f3665e387402923a22f6ae5f8f707f7380a4dddada1"
+    },
+    {
+      "publisher": "Sipoo",
+      "title": "Sipoon kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/sipoon-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "sipoo-5c3f8829.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/798f86a9-e5be-4355-b289-82b0f0e7fb1f/resource/522516bd-36c2-4b37-ad66-9543dd979c88/download/sipoon-kunnan-ostolaskut-2023.csv",
+      "sha256": "941ead3448bb233cdab1d6cb5719d32f256d66ddd10b6b3e8a7250d3ea28b538"
+    },
+    {
+      "publisher": "Sipoo",
+      "title": "Sipoon kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/sipoon-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "sipoo-f7e7f99e.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/798f86a9-e5be-4355-b289-82b0f0e7fb1f/resource/b7dd685b-c839-459c-af81-23fe2ba35a1a/download/sipoon-kunnan-ostolaskut-2025.csv",
       "sha256": "f27a3bbc82fe18aa57db546ef8eec586855c9e1e685f7e8ceeeadaedc5344a18"
+    },
+    {
+      "publisher": "Sipoo",
+      "title": "Sipoon kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/sipoon-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "sipoo-aa504786.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/798f86a9-e5be-4355-b289-82b0f0e7fb1f/resource/ce73f183-068d-4d87-a7a3-ab69fbaa3db2/download/sipoon-kunnan-ostolaskut-2021.csv",
+      "sha256": "91664329541dc81332f7d72c404b69be84ad12ce64d7553a41677124ca0e4e10"
+    },
+    {
+      "publisher": "Sipoo",
+      "title": "Sipoon kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/sipoon-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "sipoo-068cb606.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/798f86a9-e5be-4355-b289-82b0f0e7fb1f/resource/d0bd229f-d389-482b-943d-d76612ce99be/download/sipoon-kunnan-ostolaskut-2024.csv",
+      "sha256": "66077d65e13d4ea2af38f18552f2548a89af71235a81476e6bf72cff1266a86e"
     },
     {
       "publisher": "Sonkajärvi",
       "title": "Sonkajärven kunnan ostolaskudata",
       "dataset": "https://avoindata.suomi.fi/data/dataset/sonkajarven-kunnan-ostolaskudata",
       "licence": "CC-BY-4.0",
-      "file": "sonkajärvi.xlsx",
+      "file": "sonkajarvi-3363a84a.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8442022b-d2b6-47fd-9ba7-135bfffdc5e7/resource/05762943-ff3b-417c-868e-cb23497588c2/download/ostolaskujulkaisu-2024.xlsx",
+      "sha256": "ddf5f33eef2763e139ce1d6de84ee60c056bbef42687dbf49e186f1c5804db7e",
+      "credit": "Datan on tuottanut Sonkajärven kunta"
+    },
+    {
+      "publisher": "Sonkajärvi",
+      "title": "Sonkajärven kunnan ostolaskudata",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/sonkajarven-kunnan-ostolaskudata",
+      "licence": "CC-BY-4.0",
+      "file": "sonkajarvi-8b66d8e3.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8442022b-d2b6-47fd-9ba7-135bfffdc5e7/resource/19d8124a-5ebc-4ee8-924f-897d70520078/download/ostolaskudata-vuodelta-2023.xlsx",
+      "sha256": "2e5a6eb169f59597fc6392027ad9961b92a8cd6d4b38938409aefa818d3b25ae",
+      "credit": "Datan on tuottanut Sonkajärven kunta"
+    },
+    {
+      "publisher": "Sonkajärvi",
+      "title": "Sonkajärven kunnan ostolaskudata",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/sonkajarven-kunnan-ostolaskudata",
+      "licence": "CC-BY-4.0",
+      "file": "sonkajarvi-7846da18.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/8442022b-d2b6-47fd-9ba7-135bfffdc5e7/resource/5846c2bb-7cf7-465c-a0da-51587afa8b39/download/ostolaskujulkaisu-2025.xlsx",
       "sha256": "7e44065cf1138271b8229f6ea685a104a1d9bacea46a9436782c89660c0e094d",
+      "credit": "Datan on tuottanut Sonkajärven kunta"
+    },
+    {
+      "publisher": "Sonkajärvi",
+      "title": "Sonkajärven kunnan ostolaskudata",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/sonkajarven-kunnan-ostolaskudata",
+      "licence": "CC-BY-4.0",
+      "file": "sonkajarvi-24965e76.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8442022b-d2b6-47fd-9ba7-135bfffdc5e7/resource/dca6d4c6-8831-4396-9671-eed6acfdd285/download/ostolaskujulkaisu-2022.xlsx",
+      "sha256": "68d27acf488e2b741c50a56b52047ef5ddd713fc969a5f2d42b64362e17d3147",
       "credit": "Datan on tuottanut Sonkajärven kunta"
     },
     {
@@ -416,76 +2305,471 @@
       "title": "Tervolan kunnan ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/tervolan-kunnan-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "tervola.xlsx",
+      "file": "tervola-88c60642.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/447c99ba-724e-4a0e-beca-2085dbfa7e83/resource/5a5da498-256a-475e-83a0-7aa7c2a9feb0/download/tervolan-kunnan-ostolaskudata-1.1.-30.6.2026.xlsx",
       "sha256": "23729bb06a48a1485d6a8c0c21b076e0f7f730c5bad06b65c847debab68ca4c0",
       "credit": "Datan on tuottanut Tervolan kunta"
     },
     {
       "publisher": "Teuva",
+      "title": "Teuvan kunta, ostolaskudata 2021 ja 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/teuvan-kunta-ostolaskudata-2021-ja-2022",
+      "licence": "CC-BY-4.0",
+      "file": "teuva-d3d0c4c9.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/cd5986b6-3743-4fe4-98f4-7c521143ac4f/resource/6345f89e-e688-404c-883b-7c660718e170/download/2021-ja-2022-ostolaskut-julkaistava.xlsx",
+      "sha256": "477b73fc20e3fe88bb01297034393c22cce1ecc2209ab54249263d7ae13f3db0",
+      "credit": "Datan on tuottanut Teuvan kunta"
+    },
+    {
+      "publisher": "Teuva",
+      "title": "Teuvan kunta, ostolaskudata 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/teuvan-kunta-ostolaskudata-2023",
+      "licence": "CC-BY-4.0",
+      "file": "teuva-fa05ca4f.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/38957f80-0591-468b-9f31-fa229cc40720/resource/04632f0c-64fb-476d-b15a-fbb6869d617c/download/2023-ostolaskut-suodatettu.xlsx",
+      "sha256": "a29e984027c7028c8d8d29c34653031d3316d8413211f0285d874c68b35d5956"
+    },
+    {
+      "publisher": "Teuva",
+      "title": "Teuvan kunta, ostolaskudata 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/teuvan-kunta-ostolaskudata-2024",
+      "licence": "CC-BY-4.0",
+      "file": "teuva-c3e75a8b.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/22cc59c1-5daa-41cf-a1ae-7a615da1f6dc/resource/a52b8477-7287-4284-8115-7b65d1c228e7/download/julkaistava_ostolaskut-2024.xlsx",
+      "sha256": "b422134df52d764a29fc51a70e014ed514fe3d4f5f0bbe5129ff01aaf919dd2a"
+    },
+    {
+      "publisher": "Teuva",
       "title": "Teuvan kunta, ostolaskudata 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/teuvan-kunta-ostolaskudata-2025",
       "licence": "CC-BY-4.0",
-      "file": "teuva.xlsx",
+      "file": "teuva-c06882df.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/b19b726f-8a77-4bc3-9a2c-c4e0eb379982/resource/f94e8973-7b3c-4faa-9c9d-fb638d4e6ee0/download/2025-ostolaskut-julkaistava.xlsx",
       "sha256": "8aa1d2fbe19d29b5dc80ac61e3645941081fa1f3192f4576973a3b84dd45b5c0",
       "credit": "Aineiston on tuottanut Teuvan kunta"
     },
     {
       "publisher": "Toivakan kunta",
+      "title": "Toivakan kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/toivakan-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "toivakan-kunta-ce0f65d5.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/e5199378-d59d-4010-89ff-c160d97d8f39/resource/d928e54f-a427-4ff1-aaa6-37588a5657e8/download/ostolaskut_2022_1.xlsx",
+      "sha256": "17a004f62b86caf049c4a28879c244bd2591acda2a6f536848b73aa1e4f5b54b",
+      "credit": "Aineiston ylläpitäjä on Digi- ja väestötietovirasto"
+    },
+    {
+      "publisher": "Toivakan kunta",
+      "title": "Toivakan kunnan ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/toivakan-kunnan-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "toivakan-kunta-8171f323.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/aee26a96-4081-48a8-ae4c-73d50f9b65b4/resource/9e7e52f4-d762-47d9-b395-2f6293484a36/download/ostolaskut_2023.csv",
+      "sha256": "8afafc7761e5bc090a433ed1302af9e92ad4b92684dae8c2a1149acb5fa98532",
+      "credit": "Datan on luonut Toivakan kunta"
+    },
+    {
+      "publisher": "Toivakan kunta",
+      "title": "Toivakan kunnan ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/toivakan-kunnan-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "toivakan-kunta-51a788e9.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/3d250899-214e-4873-b0a2-d470c43fa496/resource/db6489f7-b4ff-4bb1-a28d-2c71f9619605/download/ostolaskut_2024.csv",
+      "sha256": "b861cc159a0f22f7fa5c938f308c36b18245a93c2a982709bddd9aff55994fc5",
+      "credit": "Datan on tuottanut Toivakan kunta"
+    },
+    {
+      "publisher": "Toivakan kunta",
       "title": "Toivakan kunnan ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/toivakan-kunnan-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "toivakan_kunta.csv",
+      "file": "toivakan-kunta-fb154733.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/f1713a2c-f7ce-4699-9dc7-b232b6937042/resource/11f4ff1d-198d-4abc-a358-96c4bfb1799f/download/ostolaskut_2025.csv",
       "sha256": "7db0f3225a8872804d0bfbb3eb5899ec435af8caf80204b8ffa3fe90c43ce9d9",
       "credit": "Datan on tuottanut Toivakan kunta"
     },
     {
       "publisher": "Turun ammattikorkeakoulu Oy",
+      "title": "Turun ammattikorkeakoulun ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-ammattikorkeakoulun-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-ammattikorkeakoulu-oy-e5071984.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/b82556b9-a10e-482f-a19c-900b7decb4a6/resource/1ac3c5fe-6317-4193-89cf-0b02501d201a/download/turun-amk-ostolaskuaineisto-2023.xlsx",
+      "sha256": "a75e061ac6903e00aca70896de1078e08381e2567dd3274e39bae2e8eb7f141b"
+    },
+    {
+      "publisher": "Turun ammattikorkeakoulu Oy",
+      "title": "Turun ammattikorkeakoulun ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-ammattikorkeakoulun-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-ammattikorkeakoulu-oy-befe5ae1.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/b82556b9-a10e-482f-a19c-900b7decb4a6/resource/1e03a425-b72f-46f0-9f8d-08d2f770bb77/download/turun-amk-ostolaskuaineisto-2022-julkinen.xlsx",
+      "sha256": "a928b40666f75f1240f4f61f4d2790f36bb7d85cd89244e30567a9ce291f3774"
+    },
+    {
+      "publisher": "Turun ammattikorkeakoulu Oy",
+      "title": "Turun ammattikorkeakoulun ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-ammattikorkeakoulun-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-ammattikorkeakoulu-oy-25f046cf.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/b82556b9-a10e-482f-a19c-900b7decb4a6/resource/47687847-c9d1-4167-9db7-39c3c0a2fa29/download/turun-amk-ostolaskuaineisto-2023.csv",
+      "sha256": "5d4186e208d43e649fe9642b277f84dc518021659c2081c918d705a872ab5437"
+    },
+    {
+      "publisher": "Turun ammattikorkeakoulu Oy",
+      "title": "Turun ammattikorkeakoulun ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-ammattikorkeakoulun-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-ammattikorkeakoulu-oy-bf8d3009.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/b82556b9-a10e-482f-a19c-900b7decb4a6/resource/98a23aed-a5cb-4ddb-b944-b71de3bd2768/download/turun-amk-ostolaskuaineisto-2022-julkinen.csv",
+      "sha256": "e861e0e67277426a550dceede274daa8db8e43db437b542b285ce4c349c37c20"
+    },
+    {
+      "publisher": "Turun ammattikorkeakoulu Oy",
       "title": "Turun ammattikorkeakoulun ostot 2024",
       "dataset": "https://avoindata.suomi.fi/data/dataset/turun-ammattikorkeakoulun-ostot-2024",
       "licence": "CC-BY-4.0",
-      "file": "turun_ammattikorkeakoulu_oy.csv",
+      "file": "turun-ammattikorkeakoulu-oy-18202909.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/14f38938-08c8-4cee-858e-604f33ce4dd9/resource/426bb756-ed45-4455-9ba6-b17ebbbe10ac/download/turun-amk-ostolaskuaineisto-2024.csv",
       "sha256": "cf57bc87e8fdf71af10da6ef6d4826371ef42a1c1c841f625c81bafe486e1289",
       "credit": "Datan on tuottanut Turun ammattikorkeakoulu Oy"
+    },
+    {
+      "publisher": "Turun ammattikorkeakoulu Oy",
+      "title": "Turun ammattikorkeakoulun ostot 2025",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-ammattikorkeakoulun-ostot-2025",
+      "licence": "CC-BY-4.0",
+      "file": "turun-ammattikorkeakoulu-oy-2164f72d.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/332933fa-d2cd-4e07-9820-82b36bdc5e68/resource/c9b75c72-769d-49cb-b194-f3a3837515f9/download/turun-amk-ostolaskuaineisto-2025.csv",
+      "sha256": "8a36b832f6c1cfea7e102a21543df1c227160e7b2d64b3a38cff5d1682579fc2"
     },
     {
       "publisher": "Turun kaupunki",
       "title": "Turun kaupungin ostot",
       "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
       "licence": "CC-BY-4.0",
-      "file": "turun_kaupunki.csv",
+      "file": "turun-kaupunki-3188a193.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/0c0da375-a2ad-4897-9981-a218fcfae348/download/turun-kaupungin-ostot-1.1.2023-31.12.2023.xlsx",
+      "sha256": "2d87a3d8695ad9dfff564005e4c99df09c2bc48b6304d2501574084b9c2fb466"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-60b59690.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/0f8d14ac-9111-4b3c-9eb3-76c799792cb0/download/turun-kaupungin-ostot-1.1.2023-31.12.2023.csv",
+      "sha256": "0f22f1c70e8ca35764bab4c6233efd51d0d69de6ba78ef388083961859cf62be"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-defbe1cf.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/14d69592-5497-41a4-8fe9-73727adc030f/download/turun-kaupungin-ostot-1.6.2021-31.12.2021.csv",
+      "sha256": "01154eafef7981c0643cf39929088e8e9d5492fa4156926262c4f88c25111c13"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-9d87dd62.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/2262a376-cff8-43f2-aadc-7eaf18212989/download/turun-kaupungin-ostot-1.1.2024-31.12.2024.xlsx",
+      "sha256": "624e09cdd6c76a06ea5cd493e2749998d619823ad88ff766e61d11449bb324ad"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-1a1c5aba.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/39ed1adb-b418-4f54-983d-966232e5a128/download/turun-kaupungin-ostot-1.1.2025-31.12.2025.csv",
       "sha256": "12492f0e81e3629d6c1c66643eba736dd63e8390eb54ad1a12b3e3695e941bde"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-b8016803.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/589b2401-24b3-4098-bcc7-32c03eb5c450/download/turun-kaupungin-ostot-1.1.2025-31.12.2025.xlsx",
+      "sha256": "46ba339fd0d91f1d85e5074c39af2b9945aa750c082a5e2698020003e00a1e92"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-3af5fa4e.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/79c66492-969d-4538-8781-25981ed15bbd/download/turun-kaupungin-ostot-1.1.2022-31.12.2022.xlsx",
+      "sha256": "b3d1e5d534f820eef5f711ae96dc31358a87d4678b2b726492f17bbae1287260"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-6c9b7803.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/7fc5c46b-2cd5-4b1a-b949-770056042390/download/turun-kaupungin-ostot-1.1.2024-31.12.2024.csv",
+      "sha256": "b96001552072213902b588e07fec2d3cdf5454b03952a6b2f83ad7962610224f"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-01d0862a.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/8a5f78aa-1084-4b82-8340-d50300721e31/download/turun-kaupungin-ostot-1.6.2021-31.12.2021.xlsx",
+      "sha256": "ed03edf68cbc7a53ba3f9724650b0a9444631ef29ba98065158206bc7ab4b1a5"
+    },
+    {
+      "publisher": "Turun kaupunki",
+      "title": "Turun kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/turun-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "turun-kaupunki-e5c0af54.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/ef01b5d1-ba4b-49ee-b778-806a27a61f4c/resource/d492588a-27a0-4d4b-8b1b-5f0a40955f87/download/turun-kaupungin-ostot-1.1.2022-31.12.2022.csv",
+      "sha256": "2edd891c62c2b2e238d8d2657c9de51d08a42aab5417dc6b34dfbfa05bcf0e1b"
     },
     {
       "publisher": "Utajärvi",
       "title": "Utajärven kunnan ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/utajarven-kunnan-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "utajärvi.xlsx",
+      "file": "utajarvi-c3085621.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/3271be7f-2616-4688-bace-c590739eb87f/resource/7380c7a2-70bf-470b-94e0-352630d2b349/download/ostolaskudata_2025_utajarvi.xlsx",
       "sha256": "ef67fce10e9c399269d796987da64af8c002679318babb6f6f33c570de4df4e1",
       "credit": "Datan on tuottanut Utajärven kunta"
+    },
+    {
+      "publisher": "Utajärvi",
+      "title": "Utajärven kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/utajarven-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "utajarvi-ef5bbc51.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/3271be7f-2616-4688-bace-c590739eb87f/resource/ddeb0605-1f8a-491e-a390-5fe5e5211c9d/download/ostolaskudata_2024_utajarvi.xlsx",
+      "sha256": "7011910881cccf0e4d5c3efcbbc6bbc0dc319bc6ded6fc7ee334c5dc0a39693f",
+      "credit": "Datan on tuottanut Utajärven kunta"
+    },
+    {
+      "publisher": "Utajärvi",
+      "title": "Utajärven kunnan ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/utajarven-kunnan-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "utajarvi-0f94f081.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/3271be7f-2616-4688-bace-c590739eb87f/resource/df443acd-bbb4-4e7a-8a2c-b38724e79102/download/ostolaskudata_2023_utajarvi.xlsx",
+      "sha256": "237c7f38bc890da3064047847b4021243e3a1c1cb283fa9ea5cea1c83bf7d824",
+      "credit": "Datan on tuottanut Utajärven kunta"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-49bafed8.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%201-11_2026.xlsx",
+      "sha256": "d5cedff6974f313c6243e7a8f33ec17c90ae5e2e4683e276abbb01d5ec29e8db"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-df8702d5.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202012.xlsx",
+      "sha256": "dd6bdbe1383246c01ad4bff61f5d2af5ac3080f874a64cc8bd2c4e936357bebc"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-f0a30aff.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202013.xlsx",
+      "sha256": "52128e983df58654c644ebef3e1cfed4ad2756750d7922a928829b58c62ae56b"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-e82a430a.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202014.xlsx",
+      "sha256": "56e465100108a70524837d0478567f813bbe0136aad1ddbba4aa866807c37fcd"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-8b7e531e.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202015.xlsx",
+      "sha256": "987775f6d3f3f2e2427695157e65886b653c162b1b12bda7bbaee4c736326521"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-2f46def1.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202016.xlsx",
+      "sha256": "2aa5170f8f82e4c7090930a96f233fc50ef458012bd7f4221f70ce519ade6151"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-84756f9e.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202017.xlsx",
+      "sha256": "901191c44cbfbbeef2a54dcee2d6b4cfec48b8830ae6f63733a2fb99f78bf369"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-7b0269bd.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202018.xlsx",
+      "sha256": "11be14a853ede376f982bace0a659f348778adcbb2be16d75e113411b5dfc5df"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-1298dcb3.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202019.xlsx",
+      "sha256": "4a2b3f953558cd0748f3e873dff7307669df81a7a0f8bffeb31113ea023a5dab"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-c4d64507.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202020.xlsx",
+      "sha256": "ceca29b5c90d212dc4d66066b3314f4ed8acc02ea9d0205cc8035e794fae82a0"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-496b5d2b.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202021.xlsx",
+      "sha256": "8955fa66170db9e4b373ee3c22ca824343e73e4506d31ae5b9977d9fa78939fa"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-6e8e6246.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202022.xlsx",
+      "sha256": "899277a3389c735007ae3f624b0bf436dfafedeeb89e4676e43ea376e3c8fdf9"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-713932ef.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202023.xlsx",
+      "sha256": "a9b2dcbbfd09468ab03c5a05d090248935dbf7b066ee549aebd6034b76f3d16f"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-96c16fbe.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202024.xlsx",
+      "sha256": "2d431f66c1a9bc3eed55e73fae052bb278743d6f4baf5d5189ab287705e90219"
+    },
+    {
+      "publisher": "Vantaan konsernijohdon ja elinvoiman toimiala",
+      "title": "Vantaan kaupungin ostot",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/vantaan-kaupungin-ostot",
+      "licence": "CC-BY-4.0",
+      "file": "vantaan-konsernijohdon-ja-elin-adf8aef4.xlsx",
+      "url": "https://datastore.hri.fi/Vantaa/talous/Vantaan%20kaupungin%20ostolaskut%202025.xlsx",
+      "sha256": "74d139ca7ae147c5d26c02fb7e27a5f004e30ccf934b97ae7e224ae28bd23384"
+    },
+    {
+      "publisher": "Varsinais-Suomen hyvinvointialue",
+      "title": "Varsinais-Suomen hyvinvointialue – ostolaskudata 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-hyvinvointialue-ostolaskudata-2023",
+      "licence": "CC-BY-4.0",
+      "file": "varsinais-suomen-hyvinvointial-1cb10ff6.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/05a0e7ef-d901-493b-bc19-11cddef59ed2/resource/dce94142-ee86-4670-a625-dbc74eab6851/download/ostot2023_varha.xlsx",
+      "sha256": "e92afc70d85c1b74b41c721ce31648fb7ed2383e9863073a1f726fd915bef783"
+    },
+    {
+      "publisher": "Varsinais-Suomen hyvinvointialue",
+      "title": "Varsinais-Suomen hyvinvointialue – ostolaskudata 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-hyvinvointialue-ostolaskudata-2024",
+      "licence": "CC-BY-4.0",
+      "file": "varsinais-suomen-hyvinvointial-1abb1dc2.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/b065cd5e-edf2-46bc-8639-bc193ecf9642/resource/83a18864-1585-4c89-b67f-96a36060fce3/download/varsinais-suomen-hyvinvointialueen-ostolaskut-2024.xlsx",
+      "sha256": "3090b8b99d9afde8ddfcef1fcaf049bdd7bde4e8ead111f0dfaf22a113da850a",
+      "credit": "Datan on tuottanut Varsinais-Suomen hyvinvointialue"
     },
     {
       "publisher": "Varsinais-Suomen hyvinvointialue",
       "title": "Varsinais-Suomen hyvinvointialue - ostolaskudata 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-hyvinvointialue-ostolaskudata-2025",
       "licence": "CC-BY-4.0",
-      "file": "varsinais_suomen_hyvinvointialue.xlsx",
+      "file": "varsinais-suomen-hyvinvointial-5af31ae3.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/dc92d3dc-a73a-4485-9bdb-9f0fd6cd3c8c/resource/ba7c2b8b-a88c-49ff-bc39-ad004da43055/download/varsinais-suomen-hyvinvointialueen-ostolaskut-2025.xlsx",
       "sha256": "3e55e51e235fc24857af21bf8724b0c47526ea2fceaa954da401e72e10a6bff7",
       "credit": "Datan on tuottanut Varsinais-Suomen hyvinvointialue"
     },
     {
       "publisher": "Varsinais-Suomen liitto",
+      "title": "Varsinais-Suomen liiton ostolaskut 2021",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-liiton-ostolaskut-2021",
+      "licence": "CC-BY-4.0",
+      "file": "varsinais-suomen-liitto-647fbbab.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/471fa4b7-5c00-4151-a5ab-a5faac010905/resource/7a3d6b39-1a4b-4f63-85cc-6c8ccecafc1e/download/ostolaskut2021.csv",
+      "sha256": "a0ab1f2934c0b3c6353a56ff632d0c498a3d069ce8462b48e1653949f0149edb"
+    },
+    {
+      "publisher": "Varsinais-Suomen liitto",
+      "title": "Varsinais-Suomen liiton ostolaskut 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-liiton-ostolaskut-2022",
+      "licence": "CC-BY-4.0",
+      "file": "varsinais-suomen-liitto-9d401e80.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/d7351339-e6f2-4631-a82f-03709672c258/resource/6ecc64db-bf2f-42c8-a089-6995266b7e38/download/ostolaskut20222.csv",
+      "sha256": "7e6f77b1553651638e5489133b4428d44704b11c8206eadd6e087843b202a802"
+    },
+    {
+      "publisher": "Varsinais-Suomen liitto",
+      "title": "Varsinais-Suomen liiton ostolaskut 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-liiton-ostolaskut-2023",
+      "licence": "CC-BY-4.0",
+      "file": "varsinais-suomen-liitto-f9dce84b.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/c8f086a0-2837-4743-9950-e34e4a7a9919/resource/3e777ed9-ea60-47db-baa1-3721da244b64/download/ostolaskut20231.csv",
+      "sha256": "8a6ccf88757149c71ad5c0bc7c65420b7338c7c8e2757ea5568c248836962c14",
+      "credit": "Datan on tuottanut Varsinais-Suomen liitto."
+    },
+    {
+      "publisher": "Varsinais-Suomen liitto",
+      "title": "Varsinais-Suomen liiton ostolaskut 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-liiton-ostolaskut-2024",
+      "licence": "CC-BY-4.0",
+      "file": "varsinais-suomen-liitto-afa1d368.csv",
+      "url": "https://avoindata.suomi.fi/data/dataset/8c89e176-cb57-463a-b70f-f8a7adf62bfd/resource/5afbb966-7468-4157-ad75-a05cb5f29705/download/ostolaskut2024.csv",
+      "sha256": "5ab55bb6f6c9880544d71eb626e8ca53b43ee90f4a9f4801536e4916857ba77c"
+    },
+    {
+      "publisher": "Varsinais-Suomen liitto",
       "title": "Varsinais-Suomen liiton ostolaskut 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/varsinais-suomen-liiton-ostolaskut-2025",
       "licence": "CC-BY-4.0",
-      "file": "varsinais_suomen_liitto.csv",
+      "file": "varsinais-suomen-liitto-0f14bc8a.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/2568226a-7f1a-4890-8c2f-43b18fff5374/resource/8fe4d28b-6cd9-4c76-acf3-99c84445ec52/download/ostolaskut2025.csv",
       "sha256": "41e3d641dac2e317e824c9d764957f21635ea7bab129331bf75a5b7fb12a7125",
       "credit": "Datan on tuottanut Varsinais-Suomen liitto"
@@ -495,26 +2779,73 @@
       "title": "Vehmaan kunnan ostolaskudata 2024",
       "dataset": "https://avoindata.suomi.fi/data/dataset/vehmaa",
       "licence": "CC-BY-4.0",
-      "file": "vehmaan_kunta.csv",
+      "file": "vehmaan-kunta-f8a444d0.csv",
       "url": "https://avoindata.suomi.fi/data/dataset/da2fcb60-798c-4d2f-9226-8544838aa980/resource/82771fab-c685-42d2-b124-99177d801d3b/download/ostolaskudata-2024.csv",
       "sha256": "971d8508e4feec274cc4a4778cef7c54f6a6e8a5887447ddaec7895728da03b0",
       "credit": "Ostolaskudatan on tuottanut Vehmaan kunta"
     },
     {
       "publisher": "Vieremän kunta",
+      "title": "Vieremän kunnan ostolaskudata 2022",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/viereman-kunnan-ostolaskudata-2022",
+      "licence": "CC-BY-4.0",
+      "file": "viereman-kunta-0473b2f3.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/8a545305-5099-4be8-8603-e057c7d3b2c8/resource/acf538a4-1eb1-411f-a9bd-5cc52de1efc9/download/viereman-kunnan-ostolaskudata-vuodelta-2022.xlsx",
+      "sha256": "3182a82596c75f5de1c31b717eb17aabc85c5f4d7ab520b787c2dc41b49ec3db"
+    },
+    {
+      "publisher": "Vieremän kunta",
+      "title": "Vieremän kunnan ostolaskudata 2024",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/viereman-kunnan-ostolaskudata-2024",
+      "licence": "CC-BY-4.0",
+      "file": "viereman-kunta-6e31c670.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/c5b02acf-3ab7-4e3b-b4ea-bb9de1f13f4b/resource/0c8c1db7-aa3a-479c-853a-deefa08adccf/download/ostolaskut-2024.xlsx",
+      "sha256": "38941b5308846143348156dde42564d67abc7cf1fe1873ad0dc2c0bc253e3a12"
+    },
+    {
+      "publisher": "Vieremän kunta",
       "title": "Vieremän kunnan ostolaskudata 2025",
       "dataset": "https://avoindata.suomi.fi/data/dataset/viereman-kunnan-ostolaskudata-2025",
       "licence": "CC0-1.0",
-      "file": "vieremän_kunta.xlsx",
+      "file": "viereman-kunta-0b8946f3.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/3877c69d-6e12-4125-b09d-5ae17fae4b2f/resource/b1280316-38f8-48d0-9908-9c78eb097957/download/ostolaskudata-2026.xlsx",
       "sha256": "b689c43a88d76b143ccbd4040e8dce5cbc960ad7b1911aaa05f4951dc7c3ac24"
+    },
+    {
+      "publisher": "Vieremän kunta",
+      "title": "Vieremän kunnan ostolaskudata vuodelta 2023",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/viereman-kunnan-ostolaskudata-vuodelta-2023",
+      "licence": "CC-BY-4.0",
+      "file": "viereman-kunta-c82d3d84.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/841bdc65-57c1-4c6b-9742-3976f50e7d48/resource/ae71902a-cd0b-430c-9ff1-c20e9c1800fd/download/viereman-kunnan-ostolaskudata-vuodelta-2023.xlsx",
+      "sha256": "6091aa23eea235f7a1706aa211513dc134118bd6a45b646fdfd45038ddce4589"
     },
     {
       "publisher": "Ylöjärvi",
       "title": "Ylöjärven kaupungin ostolaskut",
       "dataset": "https://avoindata.suomi.fi/data/dataset/ylojarven-kaupungin-ostolaskut",
       "licence": "CC-BY-4.0",
-      "file": "ylöjärvi.xlsx",
+      "file": "ylojarvi-bb080f18.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/341fe5c2-03f2-415c-9640-2d6d90589949/resource/0e54be11-0703-4696-bc94-7e026466fa59/download/ostolaskujulkaisu2024.xlsx",
+      "sha256": "eeab57c20be22fcb1379fa6c8305b0c677bd93cbe7929d8d55d8b1873b9751aa",
+      "credit": "Lähde: Aineisto on ladattu avoindata.fi palvelusta lisenssillä Creative Commons Nimeä 4.0"
+    },
+    {
+      "publisher": "Ylöjärvi",
+      "title": "Ylöjärven kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/ylojarven-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "ylojarvi-13dfe1a8.xlsx",
+      "url": "https://avoindata.suomi.fi/data/dataset/341fe5c2-03f2-415c-9640-2d6d90589949/resource/5b5e6d8b-7bf6-4fba-b260-01d767a2caf9/download/ostolaskujulkaisu.xlsx",
+      "sha256": "361542404afdf16639bcd06a4da786782b7c4b546914d773bab86040176f82ca",
+      "credit": "Lähde: Aineisto on ladattu avoindata.fi palvelusta lisenssillä Creative Commons Nimeä 4.0"
+    },
+    {
+      "publisher": "Ylöjärvi",
+      "title": "Ylöjärven kaupungin ostolaskut",
+      "dataset": "https://avoindata.suomi.fi/data/dataset/ylojarven-kaupungin-ostolaskut",
+      "licence": "CC-BY-4.0",
+      "file": "ylojarvi-c9e9af28.xlsx",
       "url": "https://avoindata.suomi.fi/data/dataset/341fe5c2-03f2-415c-9640-2d6d90589949/resource/9836032d-ba9c-4e2b-ae6d-5c30f828bffc/download/ostolaskujulkaisu25.xlsx",
       "sha256": "c8e17ae6cd484988b9c335dbb31f70ec89f7f663e3ccf58d35697a6906172c54",
       "credit": "Lähde: Aineisto on ladattu avoindata.fi palvelusta lisenssillä Creative Commons Nimeä 4.0"
