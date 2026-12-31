@@ -23,7 +23,7 @@ A few Finnish words come up all the time:
 
 ## 2. Set up
 
-- **Rust:** current stable, at least 1.94 (`rust-version` in `Cargo.toml`).
+- **Rust:** current stable, at least 1.95 (`rust-version` in `Cargo.toml`).
 - **Linux only:** the Tauri system libraries. See the "Install Tauri v2 Linux system dependencies" step in [.github/workflows/ci.yml](.github/workflows/ci.yml) for the `apt` list.
 - **Node.js:** only for the UI tests in `src-tauri/ui-tests`.
 

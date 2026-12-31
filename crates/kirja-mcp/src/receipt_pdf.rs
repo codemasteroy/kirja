@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::{InterpreterSettings, InterpreterWarning};
 use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{RenderCache, RenderSettings};
+use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use image::{DynamicImage, RgbImage};
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,8 @@ const MAX_TIME: Duration = Duration::from_secs(20);
 const STACK_BYTES: usize = 64 * 1024 * 1024;
 /// The most pixels drawn. The whole page is drawn even if only a part of it is shown.
 const MAX_PIXELS: f32 = 32_000_000.0;
+/// The longest side drawn. The renderer panics close to `u16::MAX`.
+const MAX_DRAWN_SIDE: f32 = 65_000.0;
 
 /// The first line of the helper's stdout. After `Page` comes the JPEG.
 #[derive(Serialize, Deserialize)]
@@ -183,22 +185,27 @@ fn draw(content: Vec<u8>, page: u32, area: Area) -> Result<PdfPage> {
     // The part gets the most pixels that can be sent, if the whole page is not too large then.
     let scale = (MAX_SIDE as f32 / shown)
         .min((MAX_PIXELS / width / height).sqrt())
-        .min(f32::from(u16::MAX) / width.max(height));
+        .min(MAX_DRAWN_SIDE / width.max(height));
     if !(width > 0.0 && height > 0.0 && scale.is_finite() && scale > 0.0) {
         bail!("the page has no size and cannot be shown");
     }
-    let pixels = |length: f32| ((length * scale).round() as u16).max(1);
-    let settings = RenderSettings {
-        x_scale: scale,
-        y_scale: scale,
-        width: Some(pixels(width)),
-        height: Some(pixels(height)),
+    // The size of the picture is rounded down when drawn. The extra tenth of a pixel keeps it at the
+    // nearest whole number, and at least 1.
+    let fitted = |length: f32| ((length * scale).round().max(1.0) + 0.1) / length;
+    let size = PixmapSettings {
+        x_scale: fitted(width),
+        y_scale: fitted(height),
         bg_color: WHITE,
     };
     let incomplete = Arc::new(AtomicBool::new(false));
     let (unread, unknown) = (incomplete.clone(), incomplete.clone());
     let interpreter = InterpreterSettings {
-        warning_sink: Arc::new(move |_| unread.store(true, Relaxed)),
+        warning_sink: Arc::new(move |warning| {
+            // An unticked box in a form often has no picture, and nothing is missing then.
+            if !matches!(warning, InterpreterWarning::UnresolvedAnnotationAppearance) {
+                unread.store(true, Relaxed);
+            }
+        }),
         // Tables for text in some fonts, mostly East Asian ones, that are not in the PDF.
         cmap_resolver: Arc::new(move |_| {
             unknown.store(true, Relaxed);
@@ -206,7 +213,13 @@ fn draw(content: Vec<u8>, page: u32, area: Area) -> Result<PdfPage> {
         }),
         ..Default::default()
     };
-    let drawn = hayro::render(page, &RenderCache::new(), &interpreter, &settings);
+    let drawn = hayro::render(
+        page,
+        &RenderCache::new(),
+        &interpreter,
+        &RenderSettings::default(),
+        &size,
+    );
     // The background is opaque, so there is no transparency to undo.
     let rgb = drawn.data().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
     let image = RgbImage::from_raw(drawn.width().into(), drawn.height().into(), rgb)
@@ -296,6 +309,17 @@ mod tests {
             let page = draw(pdf("0 0 300 400", drawing), 2, WHOLE).unwrap();
             assert!(page.incomplete, "{drawing}");
         }
+    }
+
+    #[test]
+    fn an_unticked_box_is_not_missing() {
+        let page = String::from_utf8(pdf("0 0 300 400", "")).unwrap().replace(
+            "/Contents 5 0 R",
+            "/Contents 5 0 R/Annots[<</Type/Annot/Subtype/Widget/FT/Btn/Rect[9 9 20 20]\
+             /AS/Off/AP<</N<</Yes 5 0 R>>>>>>]",
+        );
+        assert!(page.contains("/AS/Off"));
+        assert!(!draw(page.into_bytes(), 2, WHOLE).unwrap().incomplete);
     }
 
     #[test]

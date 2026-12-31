@@ -341,7 +341,7 @@ macOS on Apple Silicon, Windows on x86_64 and Linux on x86_64. Intel Macs and AR
 
 ## Building from source
 
-kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](Cargo.toml) declares Rust 1.94 (`rust-version`).
+kirja is a Rust workspace. Use a current stable Rust toolchain; [`Cargo.toml`](Cargo.toml) declares Rust 1.95 (`rust-version`).
 
 ```text
 ├── Cargo.toml

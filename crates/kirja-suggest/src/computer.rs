@@ -16,7 +16,7 @@ pub fn unsuitable_reason() -> Option<String> {
     {
         return Some("Tietokoneen suoritin on liian vanha mallille.".into());
     }
-    let memory = total_memory();
+    let memory = total_memory()?;
     (memory < MIN_MEMORY_BYTES).then(|| {
         format!(
             "Malli tarvitsee tietokoneen, jossa on vähintään 8 Gt muistia. Tässä on {} Gt.",
@@ -25,10 +25,12 @@ pub fn unsuitable_reason() -> Option<String> {
     })
 }
 
-fn total_memory() -> u64 {
-    let mut system = sysinfo::System::new();
+/// The memory of the computer, or `None` if it can't be told.
+fn total_memory() -> Option<u64> {
+    let mut system = sysinfo::System::new().ok()?;
     system.refresh_memory();
-    system.total_memory()
+    // It is 0 if it could not be read.
+    Some(system.total_memory()).filter(|bytes| *bytes > 0)
 }
 
 /// The free space of the disk that `dir` is on, or `None` if it can't be told.
@@ -39,6 +41,7 @@ pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     #[cfg(not(windows))]
     let dir = dir.canonicalize().ok()?;
     sysinfo::Disks::new_with_refreshed_list()
+        .ok()?
         .iter()
         .filter(|d| dir.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().components().count())
