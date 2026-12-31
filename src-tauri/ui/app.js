@@ -2968,8 +2968,10 @@ function renderModelCard() {
   else if (!text && s.reads_photos) text = "Käytössä. Malli lukee myös kuittien kuvat.";
   else if (!text && s.is_installed) {
     text = `Käytössä. Kuvien luku vaatii ${formatGb(next)} lisää levytilaa, ja yhden kuvan luku kestää 10–30 sekuntia.`;
+  } else if (!text && s.has_old_model) {
+    text = `Kirjassa on uusi malli, joka ehdottaa tilejä tarkemmin. Lataa se (${formatGb(next)}), niin ehdotukset toimivat taas. Vanha malli poistetaan samalla.`;
   } else if (!text) {
-    text = `Ei ladattu. Malli (Google Gemma 4) vie ${formatGb(next)} levytilaa ja ehdotuksen ajan noin 3 Gt muistia. Se ladataan osoitteesta huggingface.co.`;
+    text = `Ei ladattu. Malli vie ${formatGb(next)} levytilaa ja ehdotuksen ajan noin 3 Gt muistia. Se ladataan osoitteesta huggingface.co.`;
   }
   // The same text again would be read aloud again.
   if ($("model-status").textContent !== text) $("model-status").textContent = text;
@@ -2979,7 +2981,7 @@ function renderModelCard() {
   download.textContent = `${verb} (${formatGb(next)})`;
   download.classList.toggle("hidden", !canDownload);
   $("btn-model-cancel").classList.toggle("hidden", !s.is_downloading);
-  $("btn-model-delete").classList.toggle("hidden", s.is_downloading || !(s.is_installed || s.downloaded_bytes));
+  $("btn-model-delete").classList.toggle("hidden", s.is_downloading || !s.has_files);
   // The button that was pressed is now hidden.
   if (hadFocus && document.activeElement.classList.contains("hidden")) {
     $("model-card").querySelector("button:not(.hidden)")?.focus();

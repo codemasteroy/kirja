@@ -4,8 +4,8 @@ use chrono::NaiveDate;
 use kirja_core::{vat_code_on_date, Account, AccountType, VatCode, VatDirection};
 
 /// The least confidence, in thousandths, of an answer that is shown. The model never says that it
-/// doesn't know. With invented purchases, 21 of 22 answers above this were right, and it left out
-/// most purchases that can't be known. `examples/evaluate.rs` measures it with a real ledger.
+/// doesn't know. With 99 sellers from open data, all 51 answers above this were right.
+/// `examples/evaluate.rs` measures it with a real ledger.
 pub const MIN_CONFIDENCE: u16 = 900;
 
 const MAX_NAME_CHARS: usize = 80;

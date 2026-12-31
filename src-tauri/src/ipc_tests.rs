@@ -4116,6 +4116,29 @@ fn the_model_suggests_only_accounts_it_is_sure_about() {
     let error = h.err("suggest_purchase_account", ask("VR"));
     assert!(error.contains("ei ole ladattu"), "{error}");
 
+    // The model of kirja 0.29 isn't used, but it can be deleted, also when only partly downloaded.
+    for old in [
+        "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf.part",
+    ] {
+        install(dir.path(), old);
+        let status = h.ok("get_model_status", json!({}));
+        assert_eq!(status["is_installed"], false);
+        assert_eq!(status["has_old_model"], true);
+        h.ok("delete_model", json!({}));
+        assert!(!dir.path().join("models").join(old).exists());
+    }
+    // The part for photos can be left without the model, when the download of a new one fails.
+    for photos in ["photos", "photos.part"] {
+        assert_eq!(h.ok("get_model_status", json!({}))["has_files"], false);
+        install(dir.path(), photos);
+        let status = h.ok("get_model_status", json!({}));
+        assert_eq!(status["has_files"], true);
+        assert_eq!(status["reads_photos"], false);
+        assert_eq!(status["downloaded_bytes"], 0);
+        h.ok("delete_model", json!({}));
+    }
+
     install(dir.path(), "model");
     let status = h.ok("get_model_status", json!({}));
     assert_eq!(status["is_installed"], true);

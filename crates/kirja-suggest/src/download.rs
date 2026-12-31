@@ -26,21 +26,51 @@ pub struct ModelFile {
     pub sha256: &'static str,
 }
 
-/// Gemma 4 E2B by Google, Apache 2.0, made smaller by Unsloth.
+/// Gemma 4 E2B by Google, Apache 2.0, fine-tuned by us to choose accounts. Its page on
+/// Hugging Face tells how.
 pub const MODEL: ModelFile = ModelFile {
-    name: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-    url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/66a399f68ddd113b06dff02fca9523e55465d11d/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-    bytes: 2_620_370_976,
-    sha256: "e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889",
+    name: "kirja-gemma-4-E2B-Q4_0.gguf",
+    url: "https://huggingface.co/kirjanpito/kirja-gemma-4-E2B-GGUF/resolve/7cb5b80f27b3495fd4a428dc9a08054aeb7b90f6/kirja-gemma-4-E2B-Q4_0.gguf",
+    bytes: 2_620_370_464,
+    sha256: "30a43bf4a7d8beee08a04ae433d6d891c27ee93a457d78476dfc0456a1820859",
 };
 
-/// The part of the same model that reads images.
+/// The model of kirja 0.29, which isn't used any more.
+const OLD_MODEL: &str = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf";
+
+/// The part of the original model that reads images. It wasn't changed by the fine-tuning.
 pub const PHOTO_MODEL: ModelFile = ModelFile {
     name: "mmproj-gemma-4-E2B-it-Q8_0.gguf",
     url: "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/mmproj-gemma-4-E2B-it-Q8_0.gguf",
     bytes: 557_368_096,
     sha256: "042cc2561806cd3b5cb5efb25cab76911e3100c43cc09d854904f921924b1429",
 };
+
+/// The file of a model that kirja doesn't use any more, and an unfinished download of it.
+fn old_model_paths(dir: &Path) -> [PathBuf; 2] {
+    [dir.join(OLD_MODEL), dir.join(format!("{OLD_MODEL}.part"))]
+}
+
+/// Whether there is something of a model that kirja doesn't use any more.
+pub fn has_old_model(dir: &Path) -> bool {
+    old_model_paths(dir).iter().any(|p| p.is_file())
+}
+
+/// Delete a model that kirja doesn't use any more.
+pub fn delete_old_model(dir: &Path) -> Result<(), String> {
+    old_model_paths(dir)
+        .iter()
+        .try_for_each(|p| remove_if_there(p))
+}
+
+fn remove_if_there(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Mallia ei voitu poistaa: {e}"))
+        }
+        _ => Ok(()),
+    }
+}
 
 impl ModelFile {
     pub fn path(&self, dir: &Path) -> PathBuf {
@@ -63,15 +93,8 @@ impl ModelFile {
 
     /// Delete the file and an unfinished download of it.
     pub fn delete(&self, dir: &Path) -> Result<(), String> {
-        for path in [self.path(dir), self.part_path(dir)] {
-            match fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("Mallia ei voitu poistaa: {e}"));
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+        remove_if_there(&self.path(dir))?;
+        remove_if_there(&self.part_path(dir))
     }
 
     /// Download the file to `dir`, from where an earlier download ended. `progress` gets the bytes
