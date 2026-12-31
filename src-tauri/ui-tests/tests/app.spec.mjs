@@ -5911,6 +5911,17 @@ test.describe("language model", () => {
     });
   });
 
+  test.describe("with only the part that reads photos", () => {
+    test.use({ backend: { model: model({ has_files: true }) } });
+    test("can delete it", async ({ app }) => {
+      await opened(app);
+      await app.page.keyboard.press("F10");
+      await expect(app.page.locator("#btn-model-download")).toHaveText("Lataa malli (2,6 Gt)");
+      await app.page.locator("#btn-model-delete").click();
+      await expect(app.page.locator("#btn-model-delete")).toBeHidden();
+    });
+  });
+
   test.describe("on a bank statement", () => {
     const event = (row_number, description, more) => ({
       row_number, transaction_label: description, direction: "DBIT", entry_date: "2026-02-12",

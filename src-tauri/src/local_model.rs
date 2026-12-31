@@ -125,9 +125,11 @@ pub struct ModelStatus {
     is_installed: bool,
     /// The user has only a model of an earlier version, which isn't used any more.
     has_old_model: bool,
+    /// Whether there is anything to delete, such as the part for photos without the model.
+    has_files: bool,
     reads_photos: bool,
     is_downloading: bool,
-    /// Of the files that are not whole yet.
+    /// Of the file that is downloaded now or next: the model, and after it the part for photos.
     downloaded_bytes: u64,
     model_bytes: u64,
     photo_bytes: u64,
@@ -141,19 +143,22 @@ pub fn get_model_status<R: Runtime>(
     let local = &state.local_model;
     let dir = local.dir(&app)?;
     let files = local.files();
+    let is_installed = files[0].is_installed(&dir);
+    let has_old_model = has_old_model(&dir);
     let is_downloading = local.is_downloading.load(Acquire);
     Ok(ModelStatus {
         is_available: local.helper().is_some(),
         unsuitable_reason: computer::unsuitable_reason(),
-        is_installed: files[0].is_installed(&dir),
-        has_old_model: has_old_model(&dir) && !files[0].is_installed(&dir),
-        reads_photos: files.iter().all(|f| f.is_installed(&dir)),
+        is_installed,
+        has_old_model: has_old_model && !is_installed,
+        has_files: has_old_model
+            || (files.iter()).any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0),
+        reads_photos: is_installed && files[1].is_installed(&dir),
         is_downloading,
         downloaded_bytes: if is_downloading {
             local.downloaded_bytes.load(Relaxed)
         } else {
-            let unfinished = files.iter().filter(|f| !f.is_installed(&dir));
-            unfinished.map(|f| f.downloaded_bytes(&dir)).sum()
+            files[usize::from(is_installed)].downloaded_bytes(&dir)
         },
         model_bytes: files[0].bytes,
         photo_bytes: files[1].bytes,

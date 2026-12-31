@@ -2981,7 +2981,7 @@ function renderModelCard() {
   download.textContent = `${verb} (${formatGb(next)})`;
   download.classList.toggle("hidden", !canDownload);
   $("btn-model-cancel").classList.toggle("hidden", !s.is_downloading);
-  $("btn-model-delete").classList.toggle("hidden", s.is_downloading || !(s.is_installed || s.has_old_model || s.downloaded_bytes));
+  $("btn-model-delete").classList.toggle("hidden", s.is_downloading || !s.has_files);
   // The button that was pressed is now hidden.
   if (hadFocus && document.activeElement.classList.contains("hidden")) {
     $("model-card").querySelector("button:not(.hidden)")?.focus();

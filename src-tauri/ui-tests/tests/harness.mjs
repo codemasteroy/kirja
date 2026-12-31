@@ -275,9 +275,13 @@ function installFakeTauri({ snapshot, opts }) {
     },
     pick_save_file: () => clone(opts.savePath ?? null),
     // Like a released app without the helper program, unless `opts.model` says otherwise
-    get_model_status: () => clone(state.model ?? { is_available: false }),
+    get_model_status: () => {
+      const m = state.model ?? { is_available: false };
+      return clone({ has_files: Boolean(m.is_installed || m.has_old_model || m.downloaded_bytes), ...m });
+    },
     download_model: async ({ photos }) => {
       state.model.is_downloading = true;
+      if (!photos) state.model.has_old_model = false;
       const error = await new Promise((resolve) => { state.endDownload = resolve; });
       state.model.is_downloading = false;
       if (error) throw error;
@@ -288,7 +292,7 @@ function installFakeTauri({ snapshot, opts }) {
     },
     cancel_model_download: () => { state.endDownload("Lataus keskeytettiin."); return null; },
     delete_model: () => {
-      Object.assign(state.model, { is_installed: false, has_old_model: false, reads_photos: false, downloaded_bytes: 0 });
+      Object.assign(state.model, { is_installed: false, has_old_model: false, has_files: false, reads_photos: false, downloaded_bytes: 0 });
       return null;
     },
     suggest_purchase_account: async ({ text }) => {

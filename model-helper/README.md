@@ -40,9 +40,12 @@ With `--details` it also shows each purchase. Don't share that output.
 
 | Measured on a Ryzen AI 5 PRO 340, 4 threads | |
 |---|---|
-| Right, of the 38 invented purchases with one clear account | 33 |
-| Shown (confidence at least 90 %), of 42 | 22, of which 21 right |
+| Right, of the 38 invented purchases with one clear account | 36 (33 with the model of kirja 0.29) |
+| Shown (confidence at least 90 %), of 42 | 32, all right (22, of which 21 right) |
 | Time for one purchase | 0.6 s, and 11 s for the first |
 | Peak memory | 2.8 GB |
 | Time for one photo | about 12 s |
 | Peak memory with photos | 3.5 GB, of which 1 GB can't be given back when memory runs out |
+
+About 20 of the 38 have a seller that is also in the training data, so they show less than sellers the
+model hasn't seen. Of the 15 others, 14 were right. `training/README.md` has the results with sellers of open data.
