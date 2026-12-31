@@ -2971,7 +2971,7 @@ function renderModelCard() {
   } else if (!text && s.has_old_model) {
     text = `Kirjassa on uusi malli, joka ehdottaa tilejä tarkemmin. Lataa se (${formatGb(next)}), niin ehdotukset toimivat taas. Vanha malli poistetaan samalla.`;
   } else if (!text) {
-    text = `Ei ladattu. Malli (Google Gemma 4) vie ${formatGb(next)} levytilaa ja ehdotuksen ajan noin 3 Gt muistia. Se ladataan osoitteesta huggingface.co.`;
+    text = `Ei ladattu. Malli vie ${formatGb(next)} levytilaa ja ehdotuksen ajan noin 3 Gt muistia. Se ladataan osoitteesta huggingface.co.`;
   }
   // The same text again would be read aloud again.
   if ($("model-status").textContent !== text) $("model-status").textContent = text;
