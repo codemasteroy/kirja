@@ -29,26 +29,32 @@ To see how a model does with the test examples, with the program the app uses:
 training/venv/bin/python training/score.py target/release/kirja-model MODEL.gguf
 ```
 
-The model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) with 99 sellers of the test examples, each once:
+With 99 sellers of the test examples, each once:
 
-| | |
-|---|---|
-| Right account | 41 of 99 |
-| Shown (confidence at least 90 %) | 14, of which 11 right |
+| | Model of kirja 0.29 (Gemma 4 E2B, not fine-tuned) | [Fine-tuned model](https://huggingface.co/kirjanpito/kirja-gemma-4-E2B-GGUF) |
+|---|---|---|
+| Right account | 41 of 99 | 80 of 99 |
+| Shown (confidence at least 90 %) | 14, of which 11 right | 51, of which 51 right |
 
 The tests need no downloads: `cd training && python3 -m unittest test_training.py`
 
 ## Training
 
 ```bash
-training/vertex.sh PROJECT NAME
+GPU=a100 training/vertex.sh PROJECT NAME
 ```
 
-It runs `train.py` in Google's Vertex AI, on one NVIDIA L4 in the Netherlands, and **costs money**: about 1
-to 1.60 dollars an hour. The job is stopped after 4 hours. The result is a file for `kirja-model`, quantized
+It runs `train.py` in Google's Vertex AI, on one GPU in the Netherlands, and **costs money**: an NVIDIA A100
+about 4.40 dollars an hour. The first model took 40 minutes, so about 3 dollars. Without `GPU=a100` it is an
+L4, about 1 to 1.60 dollars an hour. It is slower, and two jobs on it never started. Each
+needs a quota from Google. The job is stopped after 4 hours, or `HOURS`. The result is a file for `kirja-model`, quantized
 the same way as the model kirja uses now. The base is Google's unquantized version of that model (Apache 2.0).
 
-Only the text part is trained, so the file for photos doesn't change.
+Only the text part is trained, so the file for photos doesn't change. The text part also writes what is read
+from a photo, so test receipt photos too before kirja uses a new model.
+
+The validation loss was the lowest in the middle of the first training, after one of two epochs, and the
+adapter from there was kept. Longer training with the same examples won't help.
 
 ## How it works
 

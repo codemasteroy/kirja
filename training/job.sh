@@ -7,7 +7,8 @@ mkdir -p "$work/out"
 cd "$work"
 cp -r "$run/in/." .
 nvidia-smi
-pip install -q --no-input -r requirements-train.txt
+# The container is thrown away, so its own Python can be changed.
+pip install -q --no-input --break-system-packages -r requirements-train.txt
 python train.py --data examples --out out "${@:2}"
 cp -r out/adapter out/log.json "$run/"
 tar xzf llama.cpp.tar.gz
