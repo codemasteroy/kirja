@@ -14,7 +14,7 @@ use kirja_core::{
     names_party, shorten, Account, ReceiptMimeType, VatCode, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 use kirja_storage::LedgerStore;
-use kirja_suggest::download::{ModelFile, MODEL, PHOTO_MODEL};
+use kirja_suggest::download::{delete_old_model, has_old_model, ModelFile, MODEL, PHOTO_MODEL};
 use kirja_suggest::process::{helper_path, ModelProcess};
 use kirja_suggest::protocol::Start;
 use kirja_suggest::{
@@ -123,6 +123,8 @@ pub struct ModelStatus {
     /// Why the model can't be run on this computer.
     unsuitable_reason: Option<String>,
     is_installed: bool,
+    /// The user has only a model of an earlier version, which isn't used any more.
+    has_old_model: bool,
     reads_photos: bool,
     is_downloading: bool,
     /// Of the files that are not whole yet.
@@ -144,6 +146,7 @@ pub fn get_model_status<R: Runtime>(
         is_available: local.helper().is_some(),
         unsuitable_reason: computer::unsuitable_reason(),
         is_installed: files[0].is_installed(&dir),
+        has_old_model: has_old_model(&dir) && !files[0].is_installed(&dir),
         reads_photos: files.iter().all(|f| f.is_installed(&dir)),
         is_downloading,
         downloaded_bytes: if is_downloading {
@@ -177,6 +180,10 @@ pub async fn download_model<R: Runtime>(
     let downloading = Downloading::start(local, file.downloaded_bytes(&dir))?;
     blocking(move || {
         let local = &downloading.0;
+        if !photos {
+            // First, so that both don't need to fit on the disk.
+            delete_old_model(&dir)?;
+        }
         file.download(&dir, &local.downloaded_bytes, &local.cancel)
     })
     .await
@@ -230,7 +237,7 @@ pub async fn delete_model<R: Runtime>(
         for file in local.files() {
             file.delete(&dir)?;
         }
-        Ok(())
+        delete_old_model(&dir)
     })
     .await
 }

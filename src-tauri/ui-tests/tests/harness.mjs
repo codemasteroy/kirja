@@ -288,7 +288,7 @@ function installFakeTauri({ snapshot, opts }) {
     },
     cancel_model_download: () => { state.endDownload("Lataus keskeytettiin."); return null; },
     delete_model: () => {
-      Object.assign(state.model, { is_installed: false, reads_photos: false, downloaded_bytes: 0 });
+      Object.assign(state.model, { is_installed: false, has_old_model: false, reads_photos: false, downloaded_bytes: 0 });
       return null;
     },
     suggest_purchase_account: async ({ text }) => {

@@ -33,7 +33,7 @@ this on your own computer. It opens the ledger only for reading and prints only 
 ```bash
 cargo run --release -p kirja-suggest --example evaluate -- \
     yritys.kirja target/release/kirja-model \
-    ~/.local/share/fi.kirja.desktop/models/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf
+    ~/.local/share/fi.kirja.desktop/models/kirja-gemma-4-E2B-Q4_0.gguf
 ```
 
 With `--details` it also shows each purchase. Don't share that output.

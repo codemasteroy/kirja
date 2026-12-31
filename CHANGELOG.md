@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-31
+
+### Changed
+- **More Accurate Account Suggestions:** The language model is now one we have trained to choose accounts, with purchase invoices that Finnish municipalities publish as open data. It chose the right account for 80 of 99 sellers it hadn't seen, and the earlier model for 41. If you use the suggestions, download the new model (2.6 GB) in *Asetukset* (`F10`). The old one is deleted when the download starts. The part that reads photos is the same as before (#290).
+
 ## [0.29.2] - 2026-12-31
 
 ### Added
