@@ -150,7 +150,18 @@ pub fn sanitize_description(raw: &str) -> Option<String> {
     loop {
         let before = text;
         text = strip_wrapping_quotes(text).trim();
-        for prefix in ["selite:", "kuvaus:", "description:", "ehdotus:"] {
+        // "Kauppa — kopiopaperi": a model can repeat the form in its instructions when the receipt
+        // has no shop. What was bought is still useful.
+        for prefix in [
+            "selite:",
+            "kuvaus:",
+            "description:",
+            "ehdotus:",
+            "kauppa —",
+            "kauppa –",
+            "kauppa -",
+            "kauppa:",
+        ] {
             if let Some(rest) = strip_ascii_prefix_ignore_case(text, prefix) {
                 text = rest.trim();
                 break;
@@ -207,13 +218,6 @@ fn strip_wrapping_quotes(s: &str) -> &str {
 }
 
 fn is_uncertain_sentinel(s: &str) -> bool {
-    // "Kauppa — ostokset": the model repeats the form in its instructions when it finds no shop.
-    // A hyphen separates only between spaces: "K-Market" is a name.
-    let shop = s.split(['—', '–', ':']).next().unwrap_or(s);
-    let shop = shop.split(" - ").next().unwrap_or(shop).trim();
-    if shop.to_lowercase() == "kauppa" {
-        return true;
-    }
     matches!(
         s.trim_end_matches('.').to_lowercase().as_str(),
         "" | "none"
@@ -228,6 +232,9 @@ fn is_uncertain_sentinel(s: &str) -> bool {
             | "epävarma"
             | "ei saatavilla"
             | "tyhjä"
+            | "kauppa"
+            | "ostos"
+            | "ostokset"
     )
 }
 
@@ -629,6 +636,10 @@ mod tests {
         assert_eq!(
             sanitize_description("Kauppahalli — lounas").as_deref(),
             Some("Kauppahalli — lounas")
+        );
+        assert_eq!(
+            sanitize_description("Kauppa — kopiopaperi").as_deref(),
+            Some("kopiopaperi")
         );
 
         // Enforces the 200-char .kuitti limit safely with multibyte UTF-8.
