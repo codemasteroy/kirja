@@ -3249,13 +3249,17 @@ test.describe("payroll payments in a CSV statement", () => {
       const { page } = app;
       await preview(app);
       await page.evaluate(() => {
+        const t = window.__kirjaTest;
         const invoke = window.__TAURI__.core.invoke;
-        let booked = false;
         window.__TAURI__.core.invoke = async (cmd, args) => {
           const res = await invoke(cmd, args);
-          if (cmd === "commit_csv_events" && res.vouchers_committed) booked = true;
-          if (cmd === "get_ledger_snapshot" && booked) {
-            applySnapshot({ ...structuredClone(res), file_path: "/demo/toinen.kirja" });
+          if (cmd === "commit_csv_events" && res.vouchers_committed) {
+            t.beforeSnapshotArrives = async () => {
+              t.beforeSnapshotArrives = null;
+              const path = "/demo/toinen.kirja";
+              t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+              await switchLedger(path);
+            };
           }
           return res;
         };
@@ -5431,18 +5435,27 @@ test.describe("own reports", () => {
     await page.locator("#btn-edit-template").click();
     await page.locator("#rep-type").evaluate((el) => { el.value = "tase"; });
     await page.evaluate(() => {
+      const t = window.__kirjaTest;
       const core = window.__TAURI__.core;
       const real = core.invoke;
       core.invoke = async (name, args) => {
         const res = await real(name, args);
-        // A copy has the same templates.
-        if (name === "get_ledger_snapshot") snapshot = { ...snapshot, file_path: "/muu/kopio.kirja" };
+        if (name === "save_report_template") {
+          t.beforeSnapshotArrives = async () => {
+            t.beforeSnapshotArrives = null;
+            // A copy has the same templates.
+            const path = "/muu/kopio.kirja";
+            t.snapshot = { ...structuredClone(t.snapshot), file_path: path };
+            await switchLedger(path);
+          };
+        }
         return res;
       };
     });
     await page.locator("#tpl-submit").click();
-    await expect(page.locator("#toast")).toContainText("tallennettu");
-    await expect.poll(() => page.evaluate(() => snapshot.file_path)).toBe("/muu/kopio.kirja");
+    // Opened only after the template was saved.
+    await expect(page.locator("#toast")).toHaveText("Avattiin 'kopio.kirja'.");
+    expect(await page.evaluate(() => snapshot.file_path)).toBe("/muu/kopio.kirja");
     await expect(page.locator("#rep-type")).toHaveValue("tase");
     expect(await app.calls("preview_template_report")).toHaveLength(0);
   });
