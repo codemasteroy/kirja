@@ -233,9 +233,10 @@ pub fn get_model_status<R: Runtime>(
             || (local.unusable_files())
                 .any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0)
             || is_installed
-            || files.iter().any(|f| f.downloaded_bytes(&dir) > 0)
-            || (local.photo_readers().iter().any(|f| f.is_installed(&dir))
-                && !local.is_other_installed(model, &dir)),
+            || model.file.downloaded_bytes(&dir) > 0
+            || (!local.is_other_installed(model, &dir)
+                && (local.photo_readers().iter())
+                    .any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0)),
         reads_photos: is_installed && local.reads_photos(&dir),
         is_downloading,
         is_partly_downloaded: parts.iter().any(|part| *part > 0),

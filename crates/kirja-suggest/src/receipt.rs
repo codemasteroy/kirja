@@ -73,12 +73,8 @@ pub fn describe(text: &str) -> Option<String> {
             None if (rows.get(i + 1)).is_some_and(|n| without_price(n) == Some("")) => row,
             None => continue,
         };
-        // Not the price of one, as in `2 KPL 0,95 EUR/KPL`, or a time, as in `klo 9.03`
-        if letters(name) >= 3
-            && !starts_with(name, NOT_NAMES)
-            && !name.contains('/')
-            && plain(name).split_whitespace().last() != Some("klo")
-        {
+        // Not the price of one, as in `2 KPL 0,95 EUR/KPL`
+        if letters(name) >= 3 && !starts_with(name, NOT_NAMES) && !name.contains('/') {
             purchases.push(name);
         }
     }
@@ -103,9 +99,10 @@ fn seller(row: &str) -> Option<String> {
     }
     // A date, a time or a business ID can be beside the name.
     let is_name = |w: &&str| {
-        letters(w) > 0
-            || !w.contains(|c: char| c.is_ascii_digit())
-            || w.chars().all(|c| c.is_ascii_digit())
+        plain(w) != "klo"
+            && (letters(w) > 0
+                || !w.contains(|c: char| c.is_ascii_digit())
+                || w.chars().all(|c| c.is_ascii_digit()))
     };
     let name = row.split_whitespace().filter(is_name);
     let name = name.collect::<Vec<_>>().join(" ");
@@ -157,7 +154,8 @@ fn without_price(row: &str) -> Option<&str> {
         && cents.chars().all(|c| c.is_ascii_digit())
         // A date, such as `12.04.26`
         && price.matches('.').count() < 2;
-    (has_cents && (name.is_empty() || name.ends_with(' '))).then(|| name.trim_end())
+    let is_time = plain(name).split_whitespace().last() == Some("klo");
+    (has_cents && !is_time && (name.is_empty() || name.ends_with(' '))).then(|| name.trim_end())
 }
 
 fn letters(text: &str) -> usize {
@@ -204,7 +202,7 @@ mod tests {
                 "Ravintola 1904 — Maito, Leipä, Olut 4,7 %",
             ),
             (
-                "Kioski 12.04.26\nKLO 12.04\nLehti 3,00\nPullo 1,--",
+                "Kioski 12.04.26 klo 9.03\nKLO 12.04\nLehti 3,00\nPullo 1,--",
                 "Kioski — Lehti",
             ),
             (

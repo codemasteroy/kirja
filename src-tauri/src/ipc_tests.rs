@@ -4231,7 +4231,18 @@ fn the_user_can_choose_the_small_model() {
         h.ok("suggest_purchase_account", args)
     };
     assert_eq!(suggest(), Value::Null);
+    // A new choice ends the running model, so the answers start from the first one.
+    choose("large");
+    choose("small");
+    assert_eq!(suggest(), Value::Null);
     assert_eq!(suggest()["account_code"], "7800");
+
+    // Another model needs what reads photos, so an unfinished part of it isn't offered for deleting.
+    h.ok("delete_model", json!({}));
+    install(dir.path(), "photos.part");
+    assert_eq!(status()["has_files"], false);
+    std::fs::remove_file(dir.path().join("models/photos.part")).unwrap();
+    install(dir.path(), "small");
 
     // Only the chosen one is deleted.
     h.ok("delete_model", json!({}));
