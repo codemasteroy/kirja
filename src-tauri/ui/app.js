@@ -2966,7 +2966,7 @@ function renderModelCard() {
     radio.checked = radio.value === s.model;
     radio.disabled = s.is_downloading;
   }
-  $("model-terms").classList.toggle("hidden", s.model !== "small");
+  $("model-terms").classList.toggle("hidden", s.model !== "small" || Boolean(s.unsuitable_reason));
   const canDownload = !s.is_downloading && !s.unsuitable_reason && !s.reads_photos;
   const left = formatSize(s.bytes - s.downloaded_bytes);
   const progress = $("model-progress");

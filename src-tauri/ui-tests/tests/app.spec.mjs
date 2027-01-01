@@ -5885,11 +5885,12 @@ test.describe("language model", () => {
   });
 
   test.describe("on an old computer", () => {
-    test.use({ backend: { model: model({ unsuitable_reason: "Tietokone on <b>liian</b> vanha." }) } });
+    test.use({ backend: { model: model({ models: ["small"], model: "small", unsuitable_reason: "Tietokone on <b>liian</b> vanha." }) } });
     test("tells why it can't be used", async ({ app }) => {
       await opened(app);
       await app.page.keyboard.press("F10");
       await expect(app.page.locator("#model-status")).toHaveText("Tietokone on <b>liian</b> vanha.");
+      await expect(app.page.locator("#model-terms")).toBeHidden();
       await expect(app.page.locator("#model-card button:visible")).toHaveCount(0);
       await expect(app.page.locator("#model-choice")).toBeHidden();
     });

@@ -4198,6 +4198,38 @@ fn the_model_suggests_only_accounts_it_is_sure_about() {
 
 #[cfg(unix)]
 #[test]
+fn the_progress_of_a_download_is_right_from_the_start_and_between_files() {
+    use super::local_model::Downloading;
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let local = local_model(dir.path(), &[], 0);
+    let h = Harness::with_state(AppState {
+        local_model: local.clone(),
+        ..Default::default()
+    });
+    let downloaded = || {
+        let status = h.ok("get_model_status", json!({}));
+        assert_eq!(status["is_downloading"], true);
+        status["downloaded_bytes"].as_u64().unwrap()
+    };
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("model.part"), "1234").unwrap();
+    std::fs::write(models.join("photos.part"), "12").unwrap();
+    let downloading = Downloading::start(local.clone(), &models).unwrap();
+    assert_eq!(downloaded(), 6);
+    // The first file is ready, and the second one hasn't started.
+    std::fs::remove_file(models.join("model.part")).unwrap();
+    install(dir.path(), "model");
+    assert_eq!(downloaded(), 7);
+    drop(downloading);
+
+    h.ok("delete_model", json!({}));
+    let _downloading = Downloading::start(local, &models).unwrap();
+    assert_eq!(downloaded(), 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn the_user_can_choose_the_small_model() {
     let dir = tempfile::tempdir().unwrap();
     let choice =

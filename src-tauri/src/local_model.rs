@@ -42,8 +42,8 @@ pub struct LocalModel {
     /// Held while a download starts and while the files are deleted, so that only one happens.
     files_lock: Mutex<()>,
     cancel: AtomicBool,
-    /// Of the file that is downloaded now, the first one that isn't installed.
-    downloaded_bytes: AtomicU64,
+    /// Of each of the `files` of the model, while they are downloaded.
+    downloaded_bytes: [AtomicU64; 3],
 }
 
 impl LocalModel {
@@ -213,12 +213,15 @@ pub fn get_model_status<R: Runtime>(
     let files = local.files(model);
     let is_installed = model.file.is_installed(&dir);
     let is_downloading = local.is_downloading.load(Acquire);
-    let missing: Vec<_> = files.iter().filter(|f| !f.is_installed(&dir)).collect();
-    let mut parts: Vec<u64> = missing.iter().map(|f| f.downloaded_bytes(&dir)).collect();
-    if let (true, Some(now)) = (is_downloading, parts.first_mut()) {
-        *now = local.downloaded_bytes.load(Relaxed);
-    }
-    let left: u64 = (missing.iter().zip(&parts))
+    // Each missing file, and how much of it there is
+    let missing: Vec<(&ModelFile, u64)> = (files.iter().zip(&local.downloaded_bytes))
+        .filter(|(f, _)| !f.is_installed(&dir))
+        .map(|(f, now)| match is_downloading {
+            true => (f, now.load(Relaxed)),
+            false => (f, f.downloaded_bytes(&dir)),
+        })
+        .collect();
+    let left: u64 = (missing.iter())
         .map(|(f, part)| f.bytes.saturating_sub(*part))
         .sum();
     let bytes = files.iter().map(|f| f.bytes).sum();
@@ -239,7 +242,7 @@ pub fn get_model_status<R: Runtime>(
                     .any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0)),
         reads_photos: is_installed && local.reads_photos(&dir),
         is_downloading,
-        is_partly_downloaded: parts.iter().any(|part| *part > 0),
+        is_partly_downloaded: missing.iter().any(|(_, part)| *part > 0),
         downloaded_bytes: bytes - left,
         bytes,
     })
@@ -285,14 +288,13 @@ pub async fn download_model<R: Runtime>(
         return Err(reason);
     }
     let dir = local.dir(&app)?;
-    let downloading = Downloading::start(local)?;
+    let downloading = Downloading::start(local, &dir)?;
     blocking(move || {
         let local = &downloading.0;
         // First, so that both don't need to fit on the disk.
         delete_old_files(&dir)?;
-        for file in local.files(local.model(&dir)?) {
-            let progress = &local.downloaded_bytes;
-            progress.store(file.downloaded_bytes(&dir), Relaxed);
+        let files = local.files(local.model(&dir)?);
+        for (file, progress) in files.iter().zip(&local.downloaded_bytes) {
             file.download(&dir, progress, &local.cancel)?;
         }
         Ok(())
@@ -301,16 +303,21 @@ pub async fn download_model<R: Runtime>(
 }
 
 /// A download that is going on. It ends when this is dropped, also if the download panics.
-struct Downloading(Arc<LocalModel>);
+pub(super) struct Downloading(Arc<LocalModel>);
 
 impl Downloading {
-    fn start(local: Arc<LocalModel>) -> Result<Self, String> {
+    pub(super) fn start(local: Arc<LocalModel>, dir: &Path) -> Result<Self, String> {
         let lock = local.files_lock.lock().map_err(|_| STATE_LOST)?;
         if local.is_downloading.load(Acquire) {
             return Err("Mallia ladataan jo.".into());
         }
-        // Before the download shows, so that this doesn't clear a cancel of it.
+        // Before the download shows, so that this doesn't clear a cancel of it, and the progress
+        // isn't that of an earlier one.
         local.cancel.store(false, Relaxed);
+        let files = local.files(local.model(dir)?);
+        for (file, progress) in files.iter().zip(&local.downloaded_bytes) {
+            progress.store(file.downloaded_bytes(dir), Relaxed);
+        }
         local.is_downloading.store(true, Release);
         drop(lock);
         Ok(Self(local))
@@ -585,13 +592,13 @@ mod tests {
     fn only_one_download_goes_on_and_a_cancel_is_for_it() {
         let local = Arc::new(LocalModel::default());
         local.cancel.store(true, Relaxed);
-        let first = Downloading::start(Arc::clone(&local)).unwrap();
+        let first = Downloading::start(Arc::clone(&local), Path::new("none")).unwrap();
         assert!(!local.cancel.load(Relaxed));
         local.cancel.store(true, Relaxed);
-        assert!(Downloading::start(Arc::clone(&local)).is_err());
+        assert!(Downloading::start(Arc::clone(&local), Path::new("none")).is_err());
         assert!(local.cancel.load(Relaxed));
         drop(first);
-        assert!(Downloading::start(local).is_ok());
+        assert!(Downloading::start(local, Path::new("none")).is_ok());
     }
 
     #[test]
