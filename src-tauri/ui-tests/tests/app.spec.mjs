@@ -5995,7 +5995,25 @@ test.describe("language model", () => {
       expect(args.req.events[1]).toMatchObject({ target_account: "7230", vat_code: null });
     });
 
-    test("leaves a row that was edited meanwhile, and stops when asked", async ({ app }) => {
+    test("discards a pending account suggestion on cancellation without edits", async ({ app }) => {
+      const { page } = app;
+      const rows = await review(app);
+      await page.evaluate(() => {
+        window.__kirjaTest.beforeModelAnswers = () => new Promise((resolve) => { window.__answer = resolve; });
+      });
+      const button = page.locator("#btn-csv-suggest");
+      await button.click();
+      await page.waitForFunction(() => window.__answer);
+      await button.click();
+      await page.evaluate(() => window.__answer());
+      await expect(button).toHaveText("Ehdota puuttuvat tilit");
+      await expect(rows.first().locator(".csv-ev-target")).toHaveValue("2990");
+      await expect(page.locator(".csv-history-pill")).toHaveCount(0);
+      await expect(page.locator("#toast")).toHaveText("Ehdottaminen keskeytettiin.");
+      expect(await app.calls("suggest_purchase_account")).toHaveLength(1);
+    });
+
+    test("leaves a row that was edited while waiting for a suggestion", async ({ app }) => {
       const { page } = app;
       const rows = await review(app);
       await page.evaluate(() => {
@@ -6008,14 +6026,16 @@ test.describe("language model", () => {
       await expect(page.locator("#csv-sentti")).toBeVisible();
       // The VAT rate was chosen for the old date.
       await rows.nth(0).locator(".csv-ev-date").fill("30.12.2025");
-      await button.click();
-      await page.evaluate(() => window.__answer());
+      await page.evaluate(() => {
+        window.__kirjaTest.beforeModelAnswers = null;
+        window.__answer();
+      });
       await expect(button).toHaveText("Ehdota puuttuvat tilit");
       await expect(rows.nth(0).locator(".csv-ev-target")).toHaveValue("2990");
       await expect(page.locator("#csv-sentti")).toBeHidden();
-      await expect(page.locator("#toast")).toHaveText("Ehdottaminen keskeytettiin.");
-      await expect(page.locator(".csv-history-pill")).toHaveCount(0);
-      expect(await app.calls("suggest_purchase_account")).toHaveLength(1);
+      await expect(rows.nth(0).locator(".csv-history-pill")).toHaveCount(0);
+      await expect(rows.nth(1).locator(".csv-ev-target")).toHaveValue("8600");
+      expect(await app.calls("suggest_purchase_account")).toHaveLength(3);
     });
   });
 

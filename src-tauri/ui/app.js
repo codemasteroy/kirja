@@ -3089,6 +3089,7 @@ $("btn-csv-suggest").addEventListener("click", async () => {
       } finally {
         tr.classList.remove("model-working");
       }
+      if (stopModelSuggestions) break;
       if (!account) continue;
       if (statementBooking || !canFill(tr) || state(tr) !== asked) {
         edited += 1;
