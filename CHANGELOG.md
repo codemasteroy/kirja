@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Faster and More Accurate Reading of Receipt Photos:** The seller and the purchases on a photo are now read with OCR, with either model, in about a second instead of 10–30. Of 48 made-up receipts it read the seller right from 47. Before, `ä` and `ö` were often misread. It is a 13 MB download: if you already use the model, press *Lataa kuvien luku* in *Asetukset* (`F10`). That also deletes the earlier 0.6 GB file (#304).
 - **Cancelling Account Suggestions:** When you press *Keskeytä* in the preview of a bank statement, the button now shows *Keskeytetään…* until the model has stopped (#304).
 
+### Fixed
+- **Views Open at the Top:** After scrolling down in one view, the next one opened scrolled down too, and could look blank (#306).
+
 ## [0.30.2] - 2027-01-01
 
 ### Fixed

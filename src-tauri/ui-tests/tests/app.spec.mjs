@@ -59,6 +59,28 @@ test.describe("keyboard navigation", () => {
     });
   }
 
+  test("a view opens at its top after scrolling in another one", async ({ app }) => {
+    const { page } = app;
+    await page.setViewportSize({ width: 1000, height: 420 });
+    await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);
+    const content = page.locator(".content");
+    const scrollDown = () => content.evaluate((el) => (el.scrollTop = el.scrollHeight) && el.scrollTop);
+    const position = () => content.evaluate((el) => el.scrollTop);
+    await page.keyboard.press("F4");
+    expect(await scrollDown()).toBeGreaterThan(0);
+    await page.keyboard.press("F10");
+    await expect(page.locator("#view-settings h1")).toBeInViewport();
+    expect(await position()).toBe(0);
+    // The shortcut of the open view doesn't move it.
+    const bottom = await scrollDown();
+    expect(bottom).toBeGreaterThan(0);
+    await page.keyboard.press("F10");
+    expect(await position()).toBe(bottom);
+    await page.locator('.nav-item[data-view="journal"]').click();
+    await expect(page.locator("#view-journal h1")).toBeInViewport();
+    expect(await position()).toBe(0);
+  });
+
   test("F8 lists the MCP draft waiting for review", async ({ app }) => {
     const { page } = app;
     await expect(page.locator("#org-subtitle")).toHaveText(app.snapshot.organization.name);

@@ -1302,6 +1302,8 @@ function switchView(name) {
   document.querySelectorAll(".view").forEach((s) => {
     s.classList.toggle("active", s === view);
   });
+  // All views scroll in the same area, so a new one would open where the previous one was left.
+  if (!wasOpen) document.querySelector(".content").scrollTop = 0;
   if (name === "entry") $("v-desc").focus();
   // From the heading, a screen reader tells which view opened.
   else if (!keepsFocus) view.querySelector("h1").focus({ preventScroll: true });
