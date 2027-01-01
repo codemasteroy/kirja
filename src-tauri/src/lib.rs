@@ -4107,6 +4107,7 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         check_for_update,
         open_download_page,
         local_model::get_model_status,
+        local_model::choose_model,
         local_model::download_model,
         local_model::cancel_model_download,
         local_model::delete_model,

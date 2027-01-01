@@ -5846,8 +5846,9 @@ test("typed amounts with misplaced spaces are not accepted", async ({ app }) => 
 
 test.describe("language model", () => {
   const model = (more) => ({
+    models: ["large", "small"], model: "large",
     is_available: true, unsuitable_reason: null, is_installed: false, reads_photos: false,
-    is_downloading: false, downloaded_bytes: 0, model_bytes: 2620370976, photo_bytes: 557368096,
+    is_downloading: false, is_partly_downloaded: false, downloaded_bytes: 0, bytes: 2633239005,
     ...more,
   });
   const installed = model({ is_installed: true });
@@ -5879,7 +5880,7 @@ test.describe("language model", () => {
       await page.setViewportSize({ width: 480, height: 320 });
       await page.keyboard.press("F10");
       const [download, status] = [page.locator("#btn-model-download"), page.locator("#model-status")];
-      await expect(status).toContainText("2,6 Gt levytilaa");
+      await expect(status).toHaveText("Ei ladattu. Ladattavaa on 2,6 Gt osoitteesta huggingface.co.");
       expect(await app.calls("download_model")).toHaveLength(0);
       await expect(download).toHaveText("Lataa malli (2,6 Gt)");
       await expect(page.locator("#btn-model-delete")).toBeHidden();
@@ -5893,18 +5894,12 @@ test.describe("language model", () => {
       await expect(status).toContainText("Ladataan 1,3 Gt / 2,6 Gt");
       await page.keyboard.press("Enter");
       await expect(page.locator("#toast")).toHaveText("Lataus keskeytettiin.");
-      await expect(download).toHaveText("Jatka latausta (2,6 Gt)");
+      await expect(download).toHaveText("Jatka latausta (1,3 Gt)");
 
       await download.click();
       await expect.poll(() => app.calls("download_model")).toHaveLength(2);
       await page.evaluate(() => window.__kirjaTest.endDownload());
-      await expect(status).toContainText("Käytössä.");
-      await expect(download).toHaveText("Lataa kuvien luku (0,6 Gt)");
-      await download.click();
-      await expect.poll(() => app.calls("download_model")).toHaveLength(3);
-      expect((await app.calls("download_model")).map((c) => c.args.photos)).toEqual([false, false, true]);
-      await page.evaluate(() => window.__kirjaTest.endDownload());
-      await expect(status).toContainText("lukee myös kuittien kuvat");
+      await expect(status).toHaveText("Käytössä. Myös kuittien kuvat luetaan.");
       await expect(download).toBeHidden();
       await page.locator("#btn-model-delete").click();
       await expect(status).toContainText("Ei ladattu");
@@ -5924,9 +5919,52 @@ test.describe("language model", () => {
     });
   });
 
-  test.describe("with only the part that reads photos", () => {
+  test.describe("with both models", () => {
+    test.use({
+      backend: {
+        model: model({ is_installed: true, downloaded_bytes: 2620370464 }),
+        otherModels: { small: { downloaded_bytes: 0, bytes: 304426461 } },
+      },
+    });
+    test("the small one can be chosen with the keyboard", async ({ app }) => {
+      const { page } = app;
+      await opened(app);
+      await page.keyboard.press("F10");
+      const [large, small] = [page.getByRole("radio", { name: /Iso malli/ }), page.getByRole("radio", { name: /Pieni malli/ })];
+      await expect(large).toBeChecked();
+      await expect(page.locator("#model-terms")).toBeHidden();
+      // The user has the model of the version before OCR.
+      await expect(page.locator("#btn-model-download")).toHaveText("Lataa kuvien luku (13 Mt)");
+      await large.focus();
+      await page.keyboard.press("ArrowDown");
+      await expect.poll(() => app.calls("choose_model")).toHaveLength(1);
+      expect((await app.calls("choose_model"))[0].args).toEqual({ model: "small" });
+      await expect(small).toBeChecked();
+      await expect(small).toBeFocused();
+      await expect(page.locator("#model-terms")).toBeVisible();
+      await expect(page.locator("#btn-model-download")).toHaveText("Lataa malli (0,3 Gt)");
+      await page.locator("#btn-model-download").click();
+      await expect(large).toBeDisabled();
+      await page.evaluate(() => window.__kirjaTest.endDownload());
+      await expect(page.locator("#model-status")).toContainText("Käytössä.");
+      await expect(large).toBeEnabled();
+    });
+  });
+
+  test.describe("on a computer with little memory", () => {
+    test.use({ backend: { model: model({ models: ["small"], model: "small", bytes: 304426461 }) } });
+    test("only the small model is offered", async ({ app }) => {
+      await opened(app);
+      await app.page.keyboard.press("F10");
+      await expect(app.page.locator("#btn-model-download")).toHaveText("Lataa malli (0,3 Gt)");
+      await expect(app.page.locator("#model-choice")).toBeHidden();
+      await expect(app.page.locator("#model-card")).not.toContainText("undefined");
+    });
+  });
+
+  test.describe("with only files that aren't used", () => {
     test.use({ backend: { model: model({ has_files: true }) } });
-    test("can delete it", async ({ app }) => {
+    test("can delete them", async ({ app }) => {
       await opened(app);
       await app.page.keyboard.press("F10");
       await expect(app.page.locator("#btn-model-download")).toHaveText("Lataa malli (2,6 Gt)");
@@ -6018,6 +6056,8 @@ test.describe("language model", () => {
       await button.click();
       await page.waitForFunction(() => window.__answer);
       await button.click();
+      await expect(button).toHaveText("Keskeytetään…");
+      await expect(button).toBeFocused();
       await page.evaluate(() => window.__answer());
       await expect(button).toHaveText("Ehdota puuttuvat tilit");
       await expect(rows.first().locator(".csv-ev-target")).toHaveValue("2990");

@@ -18,10 +18,9 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
-use llama_cpp_2::mtmd::{
-    mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText,
-};
 use llama_cpp_2::token::LlamaToken;
+
+mod ocr;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -30,24 +29,22 @@ const BATCH_TOKENS: usize = 256;
 /// The rest of the context is for the question.
 const MAX_INSTRUCTION_TOKENS: usize = 6000;
 const MAX_TEXT_CHARS: usize = 1000;
-/// Such as emoji can take several tokens each. The rest is for an image and the answer about it.
+/// Such as emoji can take several tokens each. The rest is for the answer.
 const MAX_TEXT_TOKENS: usize = 1500;
 /// Receipts are at most 20 MB, and Base64 makes them a third larger.
 const MAX_LINE_BYTES: u64 = 40 * 1024 * 1024;
-const MAX_IMAGE_SIDE: u32 = 1536;
+const MAX_IMAGE_SIDE: u32 = 2048;
 /// More threads than this don't make it faster, and leave none for other programs.
 const MAX_THREADS: usize = 4;
 /// End after this long without questions, so that the memory isn't held for nothing.
 const MAX_IDLE: Duration = Duration::from_secs(180);
 
-/// The sequence of tokens that starts with the instructions, and the one for images.
-const INSTRUCTIONS: i32 = 0;
-const IMAGE: i32 = 1;
-const MAX_READ_TOKENS: usize = 80;
+/// The sequence of tokens in the context.
+const SEQUENCE: i32 = 0;
 
-const ANSWER_START: &str = "<turn|>\n<|turn>model\n";
-const CHOICE_START: &str = "<turn|>\n<|turn>model\nTili: ";
-const ANSWER_END: &str = "<turn|>";
+/// The marks that start and end a turn.
+const GEMMA_4: (&str, &str) = ("<|turn>", "<turn|>");
+const GEMMA_3: (&str, &str) = ("<start_of_turn>", "<end_of_turn>");
 
 fn main() {
     let mut input = io::stdin().lock();
@@ -104,7 +101,7 @@ fn run(input: &mut impl BufRead, started: Instant) -> Result<()> {
                 .map_err(Into::into)
                 .and_then(|q: Question| match q {
                     Question::Choose(text) => chooser.choose(&text),
-                    Question::Read { image, request } => chooser.read_image(&image, &request),
+                    Question::Read(photo) => chooser.read_photo(&photo),
                 });
         say(&answer.unwrap_or_else(|e| Answer::Error(e.to_string())))?;
         LAST.store(now(), Relaxed);
@@ -115,11 +112,12 @@ fn run(input: &mut impl BufRead, started: Instant) -> Result<()> {
 struct Chooser<'m> {
     model: &'m LlamaModel,
     context: LlamaContext<'m>,
-    images: Option<MtmdContext>,
+    photos: Option<ocr::Reader>,
     /// The tokens of each choice, and of the end of the answer after it.
     choices: Vec<(String, Vec<LlamaToken>)>,
     /// How many tokens the instructions take.
     kept: usize,
+    marks: (&'static str, &'static str),
 }
 
 impl<'m> Chooser<'m> {
@@ -134,32 +132,25 @@ impl<'m> Chooser<'m> {
             .with_n_threads(threads)
             .with_n_threads_batch(threads)
             // Without this the instructions can't be kept between questions.
-            .with_swa_full(true)
-            .with_n_seq_max(2)
-            .with_kv_unified(true);
+            .with_swa_full(true);
         let context = model.new_context(backend, params)?;
-        let images = match &start.projector {
-            Some(path) => {
-                let params = MtmdContextParams {
-                    use_gpu: false,
-                    print_timings: false,
-                    // With 140, small print is misread. With 560, a photo takes over 30 seconds.
-                    image_max_tokens: 280,
-                    n_threads: threads,
-                    ..Default::default()
-                };
-                Some(MtmdContext::init_from_file(path, model, &params)?)
-            }
-            None => None,
-        };
+        let photos = (start.photo_readers.as_ref())
+            .map(|[finder, reader]| {
+                ocr::Reader::new(finder.as_ref(), reader.as_ref(), threads as usize)
+            })
+            .transpose()?;
         let mut chooser = Self {
             model,
             context,
-            images,
+            photos,
             choices: Vec::new(),
             kept: 0,
+            marks: GEMMA_4,
         };
-        let end = chooser.special(ANSWER_END);
+        if chooser.special(GEMMA_3.0).len() == 1 {
+            chooser.marks = GEMMA_3;
+        }
+        let end = chooser.special(chooser.marks.1);
         chooser.choices = start
             .choices
             .iter()
@@ -168,12 +159,12 @@ impl<'m> Chooser<'m> {
         if chooser.choices.is_empty() {
             return Err("no choices".into());
         }
-        let mut tokens = model.vocab().tokenize(b"<|turn>user\n", true, true);
+        let mut tokens = chooser.turn_start();
         tokens.extend(chooser.plain(&start.instructions));
         if tokens.len() > MAX_INSTRUCTION_TOKENS {
             return Err("the chart of accounts is too large for the model".into());
         }
-        chooser.read(&tokens, 0, INSTRUCTIONS)?;
+        chooser.read(&tokens, 0)?;
         chooser.kept = tokens.len();
         Ok(chooser)
     }
@@ -187,9 +178,14 @@ impl<'m> Chooser<'m> {
         self.model.vocab().tokenize(text.as_bytes(), false, true)
     }
 
+    fn turn_start(&self) -> Vec<LlamaToken> {
+        let text = format!("{}user\n", self.marks.0);
+        self.model.vocab().tokenize(text.as_bytes(), true, true)
+    }
+
     /// Read `tokens` from position `from`. Returns the place of the last one in the last batch, for
     /// its probabilities.
-    fn read(&mut self, tokens: &[LlamaToken], from: usize, sequence: i32) -> Result<i32> {
+    fn read(&mut self, tokens: &[LlamaToken], from: usize) -> Result<i32> {
         let mut batch = LlamaBatch::new(BATCH_TOKENS, 1);
         let mut position = i32::try_from(from)?;
         let mut left = tokens.len();
@@ -197,7 +193,7 @@ impl<'m> Chooser<'m> {
             batch.clear();
             for token in part {
                 left -= 1;
-                batch.add(*token, position, &[sequence], left == 0)?;
+                batch.add(*token, position, &[SEQUENCE], left == 0)?;
                 position += 1;
             }
             self.context.decode(&mut batch)?;
@@ -209,9 +205,7 @@ impl<'m> Chooser<'m> {
     fn forget_question(&mut self) -> Result<()> {
         let kept = u32::try_from(self.kept)?;
         self.context
-            .clear_kv_cache_seq(Some(INSTRUCTIONS as u32), Some(kept), None)?;
-        self.context
-            .clear_kv_cache_seq(Some(IMAGE as u32), None, None)?;
+            .clear_kv_cache_seq(Some(SEQUENCE as u32), Some(kept), None)?;
         Ok(())
     }
 
@@ -221,8 +215,11 @@ impl<'m> Chooser<'m> {
         let mut position = self.kept;
         let mut tokens = self.plain(&text);
         tokens.truncate(MAX_TEXT_TOKENS);
-        tokens.extend(self.special(CHOICE_START));
-        let mut place = self.read(&tokens, position, INSTRUCTIONS)?;
+        tokens.extend(self.special(&format!(
+            "{1}\n{0}model\nTili: ",
+            self.marks.0, self.marks.1
+        )));
+        let mut place = self.read(&tokens, position)?;
         position += tokens.len();
 
         // Follow the most probable tokens of those that lead to a choice.
@@ -252,7 +249,7 @@ impl<'m> Chooser<'m> {
             if possible.len() == 1 && self.choices[possible[0]].1.len() <= depth + 2 {
                 break;
             }
-            place = self.read(&[best], position, INSTRUCTIONS)?;
+            place = self.read(&[best], position)?;
             position += 1;
         }
         let choice = possible.first().ok_or("no choice")?;
@@ -262,40 +259,12 @@ impl<'m> Chooser<'m> {
         })
     }
 
-    /// The model's answer to `request` about an image.
-    fn read_image(&mut self, base64: &str, request: &str) -> Result<Answer> {
+    /// The text of the photo of a receipt.
+    fn read_photo(&self, base64: &str) -> Result<Answer> {
         let bytes = base64::engine::general_purpose::STANDARD.decode(base64)?;
-        let image = decode_image(&bytes)?.into_rgb8();
-        self.forget_question()?;
-        let bitmap = MtmdBitmap::from_image_data(image.width(), image.height(), &image)?;
-        let images = self.images.as_mut().ok_or("no model for images")?;
-        let text = MtmdInputText {
-            text: format!("<|turn>user\n{}\n", mtmd_default_marker()),
-            add_special: true,
-            parse_special: true,
-        };
-        let chunks = images.tokenize(text, &[&bitmap])?;
-        let batch = BATCH_TOKENS as i32;
-        let end = chunks.eval_chunks(images, &mut self.context, 0, IMAGE, batch, false)?;
-        let mut position = usize::try_from(end)?;
-
-        let mut tokens = self.plain(request);
-        tokens.extend(self.special(ANSWER_START));
-        let mut answer = Vec::new();
-        for _ in 0..MAX_READ_TOKENS {
-            let place = self.read(&tokens, position, IMAGE)?;
-            position += tokens.len();
-            let logits = self.context.get_logits_ith(place);
-            let best = (0..).zip(logits).max_by(|a, b| a.1.total_cmp(b.1));
-            let token = LlamaToken(best.ok_or("no answer")?.0);
-            let vocab = self.model.vocab();
-            if vocab.is_eog(token) || vocab.is_control(token) {
-                break;
-            }
-            answer.extend(vocab.token_to_piece(token, false, None));
-            tokens = vec![token];
-        }
-        Ok(Answer::Text(String::from_utf8_lossy(&answer).into_owned()))
+        let photo = decode_image(&bytes)?.into_rgb8();
+        let reader = self.photos.as_ref().ok_or("no model for photos")?;
+        Ok(Answer::Text(reader.read(&photo)?))
     }
 }
 

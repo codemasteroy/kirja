@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
     pub model: String,
-    /// The second model file, which reads images.
-    pub projector: Option<String>,
+    /// The two files that read the text of photos: the one that finds lines, and the one that reads
+    /// them.
+    pub photo_readers: Option<[String; 2]>,
     /// What to do, and the list of accounts. The same for all questions, so it is read only once.
     pub instructions: String,
     /// The only answers the model can give.
@@ -25,12 +26,8 @@ pub enum Ready {
 pub enum Question {
     /// Choose one of [`Start::choices`] for the text.
     Choose(String),
-    /// Read what `request` asks for from an image.
-    Read {
-        /// A JPEG or PNG in Base64.
-        image: String,
-        request: String,
-    },
+    /// Read the text of a photo, a JPEG or PNG in Base64.
+    Read(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +37,7 @@ pub enum Answer {
         /// How probable the model finds the choice, in thousandths.
         confidence: u16,
     },
+    /// The text of the photo, one row of it on each line.
     Text(String),
     Error(String),
 }

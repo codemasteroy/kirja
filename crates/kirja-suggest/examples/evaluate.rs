@@ -16,9 +16,10 @@ use std::time::Instant;
 
 use kirja_core::{names_party, AccountType, Side, SimplePosting, Voucher, VoucherHistory};
 use kirja_storage::LedgerStore;
+use kirja_suggest::download::MODELS;
 use kirja_suggest::process::ModelProcess;
 use kirja_suggest::protocol::Start;
-use kirja_suggest::{question, PurchaseAccounts, MIN_CONFIDENCE};
+use kirja_suggest::{question, PurchaseAccounts};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -93,7 +94,7 @@ fn main() -> Result<()> {
         Path::new(helper),
         Start {
             model: model.clone(),
-            projector: None,
+            photo_readers: None,
             instructions: offered.instructions.clone(),
             choices: offered.codes.clone(),
         },
@@ -142,9 +143,12 @@ fn main() -> Result<()> {
         None => println!("Peak memory of the model: only measured on Linux"),
     }
 
-    let (answered, right) = at(MIN_CONFIDENCE);
+    // Another file is measured like the large model.
+    let known_model = (MODELS.iter()).find(|m| Path::new(model).ends_with(m.file.name));
+    let least = known_model.unwrap_or(&MODELS[0]).min_confidence;
+    let (answered, right) = at(least);
     let passed = |ok| if ok { "yes" } else { "NO" };
-    println!("\nWith the app's least confidence {MIN_CONFIDENCE}:");
+    println!("\nWith the app's least confidence {least}:");
     println!(
         "right at least 90 %: {}",
         passed(right * 10 >= answered * 9 && answered > 0)

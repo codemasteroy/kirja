@@ -54,7 +54,7 @@ def main():
         lines = instructions.partition("Tilikartta:\n")[2].splitlines()
         start = {
             "model": args.model,
-            "projector": None,
+            "photo_readers": None,
             "instructions": instructions,
             "choices": [line.split()[0] for line in lines if line],
         }

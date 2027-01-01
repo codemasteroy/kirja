@@ -93,13 +93,10 @@ impl ModelProcess {
         }
     }
 
-    /// What `request` asks for from a JPEG or PNG.
-    pub fn read_photo(&mut self, image: &[u8], request: &str) -> Result<String, String> {
-        let question = Question::Read {
-            image: base64::engine::general_purpose::STANDARD.encode(image),
-            request: request.to_string(),
-        };
-        match self.ask(&question)? {
+    /// The text of a JPEG or PNG.
+    pub fn read_photo(&mut self, photo: &[u8]) -> Result<String, String> {
+        let photo = base64::engine::general_purpose::STANDARD.encode(photo);
+        match self.ask(&Question::Read(photo))? {
             Answer::Text(text) => Ok(text),
             other => Err(unexpected(other)),
         }
@@ -169,7 +166,7 @@ mod tests {
     fn start() -> Start {
         Start {
             model: "m".into(),
-            projector: None,
+            photo_readers: None,
             instructions: "i".into(),
             choices: vec!["4000".into()],
         }

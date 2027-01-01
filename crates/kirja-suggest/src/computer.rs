@@ -2,10 +2,7 @@
 
 use std::path::Path;
 
-/// A computer sold with 8 GB shows less, because a part is kept for the graphics.
-const MIN_MEMORY_BYTES: u64 = 7_000_000_000;
-
-/// Why the model can't be run here, in Finnish, or `None` if it can.
+/// Why no model can be run here, in Finnish, or `None` if it can.
 pub fn unsuitable_reason() -> Option<String> {
     #[cfg(target_arch = "x86_64")]
     // Those that `model-helper/.cargo/config.toml` builds the helper for.
@@ -16,13 +13,12 @@ pub fn unsuitable_reason() -> Option<String> {
     {
         return Some("Tietokoneen suoritin on liian vanha mallille.".into());
     }
-    let memory = total_memory()?;
-    (memory < MIN_MEMORY_BYTES).then(|| {
-        format!(
-            "Malli tarvitsee tietokoneen, jossa on vähintään 8 Gt muistia. Tässä on {} Gt.",
-            memory.div_ceil(1 << 30)
-        )
-    })
+    None
+}
+
+/// Whether the computer has at least this much memory, or it can't be told.
+pub fn has_memory(bytes: u64) -> bool {
+    total_memory().is_none_or(|total| total >= bytes)
 }
 
 /// The memory of the computer, or `None` if it can't be told.

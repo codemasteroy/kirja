@@ -2367,3 +2367,25 @@ input.fi-date.invalid-date {
 }
 .sentti-working img { height: 52px; width: auto; margin: -6px 0; }
 .csv-event-row.model-working td { background: var(--row-selected); }
+
+/* The choice of the language model in Asetukset */
+.model-choice {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.model-choice legend {
+  padding: 0;
+  font-weight: 600;
+}
+.model-choice label {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 6px;
+}
+.model-choice input {
+  flex: none;
+  width: auto;
+}

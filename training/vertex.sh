@@ -51,11 +51,11 @@ tar cz -C "$work" --transform "s,^llama.cpp-$llama,llama.cpp," \
   "llama.cpp-$llama"/{conversion,gguf-py,convert_hf_to_gguf.py} > "$work/llama.cpp.tar.gz"
 mkdir "$work/examples"
 cp data/examples/{train,validation}.jsonl "$work/examples/"
-gcloud storage cp -r job.sh train.py quantize.py requirements-train.txt "$work/llama.cpp.tar.gz" \
+gcloud storage cp -r "${JOB:-job.sh}" train.py train_small.py quantize.py requirements-train.txt "$work/llama.cpp.tar.gz" \
   "$work/examples" "gs://$bucket/$name/in/"
 
 args=""
-for a in "/gcs/$bucket/$name/in/job.sh" "/gcs/$bucket/$name" "$@"; do args+="        - \"$a\""$'\n'; done
+for a in "/gcs/$bucket/$name/in/${JOB:-job.sh}" "/gcs/$bucket/$name" "$@"; do args+="        - \"$a\""$'\n'; done
 cat > "$work/job.yaml" <<YAML
 workerPoolSpecs:
   - machineSpec:
