@@ -208,7 +208,9 @@ fn strip_wrapping_quotes(s: &str) -> &str {
 
 fn is_uncertain_sentinel(s: &str) -> bool {
     // "Kauppa — ostokset": the model repeats the form in its instructions when it finds no shop.
-    let shop = s.split(['—', '–']).next().unwrap_or(s).trim();
+    // A hyphen separates only between spaces: "K-Market" is a name.
+    let shop = s.split(['—', '–', ':']).next().unwrap_or(s);
+    let shop = shop.split(" - ").next().unwrap_or(shop).trim();
     if shop.to_lowercase() == "kauppa" {
         return true;
     }
@@ -618,6 +620,8 @@ mod tests {
             "Selite: ",
             "???",
             "Kauppa — ostokset",
+            "Kauppa - ostokset",
+            "Kauppa: ostokset",
             "Kauppa",
         ] {
             assert_eq!(sanitize_description(bad), None, "{bad}");
