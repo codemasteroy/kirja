@@ -2992,7 +2992,7 @@ function renderModelCard() {
   $("btn-model-delete").classList.toggle("hidden", s.is_downloading || !s.has_files);
   // The button that was pressed is now hidden.
   if (hadFocus && document.activeElement.classList.contains("hidden")) {
-    $("model-card").querySelector("button:not(.hidden)")?.focus();
+    $("model-card").querySelector(".btn:not(.hidden)")?.focus();
   }
 }
 
@@ -3018,6 +3018,14 @@ $("model-choice").addEventListener("change", async (e) => {
     showToast(String(err), true);
   }
   await refreshModelStatus();
+});
+
+$("btn-model-terms").addEventListener("click", async () => {
+  try {
+    await invoke("open_gemma_terms");
+  } catch (err) {
+    showToast(String(err), true);
+  }
 });
 
 $("btn-model-cancel").addEventListener("click", async () => {

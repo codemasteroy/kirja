@@ -182,6 +182,7 @@ function installFakeTauri({ snapshot, opts }) {
       );
     },
     open_download_page: () => null,
+    open_gemma_terms: () => null,
     inspect_csv_statement: () => clone(opts.csvInspection),
     preview_csv_statement: () => clone(opts.csvPreview),
     // Without VAT: the lines of the invoice, the payroll split, or one debit and one credit line.

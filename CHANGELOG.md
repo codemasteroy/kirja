@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.31.0] - 2027-01-01
 
 ### Added
-- **Small Language Model:** *Asetukset* (`F10`) now has two models for account suggestions to choose from. The new small one is a 0.3 GB download and needs under 1 GB of memory, so computers with less than 8 GB of memory can use the suggestions too. Of 99 sellers it hadn't seen, it chose the right account for 68 and the large model for 80. It suggests less often, because it must be surer. It is Google's FunctionGemma, fine-tuned by us, under the Gemma Terms of Use (#304).
+- **Small Language Model:** *Asetukset* (`F10`) now has two models for account suggestions to choose from. The new small one is a 0.3 GB download and needs under 1 GB of memory, so computers with less than 8 GB of memory can use the suggestions too. Of 99 sellers it hadn't seen, it chose the right account for 68 and the large model for 80. It suggests less often, because it must be surer. It is Google's FunctionGemma, fine-tuned by us, under the [Gemma Terms of Use](https://ai.google.dev/gemma/terms) (#304).
 
 ### Changed
 - **Faster and More Accurate Reading of Receipt Photos:** The seller and the purchases on a photo are now read with OCR, with either model, in about a second instead of 10–30. Of 48 made-up receipts it read the seller right from 47. Before, `ä` and `ö` were often misread. It is a 13 MB download: if you already use the model, press *Lataa kuvien luku* in *Asetukset* (`F10`). That also deletes the earlier 0.6 GB file (#304).

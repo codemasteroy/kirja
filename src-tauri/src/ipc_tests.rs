@@ -3527,7 +3527,7 @@ fn os_opened_captures_are_queued_approved_and_imported() {
 }
 
 #[test]
-fn update_check_reports_a_newer_release_and_opens_only_the_fixed_page() {
+fn update_check_reports_a_newer_release_and_opens_only_fixed_pages() {
     use crate::update_check::{test_server::serve, OPENED_URLS};
 
     let url = serve(
@@ -3553,14 +3553,20 @@ fn update_check_reports_a_newer_release_and_opens_only_the_fixed_page() {
     assert!(!h.err("check_for_update", json!({})).is_empty());
 
     // The UI cannot choose the page: extra arguments are ignored.
-    let before = OPENED_URLS.lock().unwrap().len();
-    h.ok(
-        "open_download_page",
-        json!({ "url": "https://example.invalid/" }),
-    );
-    let opened = OPENED_URLS.lock().unwrap();
-    assert!(opened.iter().all(|u| u == "https://kirjanpito.work/lataa"));
-    assert!(opened.len() > before, "open_download_page opened nothing");
+    // Other tests may open the same pages at the same time.
+    for (command, page) in [
+        ("open_download_page", "https://kirjanpito.work/lataa"),
+        ("open_gemma_terms", "https://ai.google.dev/gemma/terms"),
+    ] {
+        let count = || {
+            let opened = OPENED_URLS.lock().unwrap();
+            assert!(!opened.iter().any(|u| u.contains("example.invalid")));
+            opened.iter().filter(|u| *u == page).count()
+        };
+        let before = count();
+        h.ok(command, json!({ "url": "https://example.invalid/" }));
+        assert!(count() > before, "{command} did not open {page}");
+    }
 }
 
 // ---------------------------------------------------------------------------

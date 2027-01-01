@@ -5942,10 +5942,15 @@ test.describe("language model", () => {
       expect((await app.calls("choose_model"))[0].args).toEqual({ model: "small" });
       await expect(small).toBeChecked();
       await expect(small).toBeFocused();
-      await expect(page.locator("#model-terms")).toBeVisible();
+      const terms = page.locator("#model-terms").getByRole("link", { name: "Googlen Gemma-ehdot" });
+      await terms.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => app.calls("open_gemma_terms")).toEqual([{ cmd: "open_gemma_terms", args: {} }]);
       await expect(page.locator("#btn-model-download")).toHaveText("Lataa malli (0,3 Gt)");
-      await page.locator("#btn-model-download").click();
+      await page.locator("#btn-model-download").focus();
+      await page.keyboard.press("Enter");
       await expect(large).toBeDisabled();
+      await expect(page.locator("#btn-model-cancel")).toBeFocused();
       await page.evaluate(() => window.__kirjaTest.endDownload());
       await expect(page.locator("#model-status")).toContainText("Käytössä.");
       await expect(large).toBeEnabled();

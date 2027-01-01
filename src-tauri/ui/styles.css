@@ -2368,6 +2368,26 @@ input.fi-date.invalid-date {
 .sentti-working img { height: 52px; width: auto; margin: -6px 0; }
 .csv-event-row.model-working td { background: var(--row-selected); }
 
+/* Opens a web page in the browser from running text. */
+.text-link {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.text-link:hover {
+  color: var(--accent-hover);
+}
+.text-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 /* The choice of the language model in Asetukset */
 .model-choice {
   margin: 12px 0 0;
