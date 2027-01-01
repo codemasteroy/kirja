@@ -150,7 +150,18 @@ pub fn sanitize_description(raw: &str) -> Option<String> {
     loop {
         let before = text;
         text = strip_wrapping_quotes(text).trim();
-        for prefix in ["selite:", "kuvaus:", "description:", "ehdotus:"] {
+        // "Kauppa — kopiopaperi": a model can repeat the form in its instructions when the receipt
+        // has no shop. What was bought is still useful.
+        for prefix in [
+            "selite:",
+            "kuvaus:",
+            "description:",
+            "ehdotus:",
+            "kauppa —",
+            "kauppa –",
+            "kauppa -",
+            "kauppa:",
+        ] {
             if let Some(rest) = strip_ascii_prefix_ignore_case(text, prefix) {
                 text = rest.trim();
                 break;
@@ -221,6 +232,9 @@ fn is_uncertain_sentinel(s: &str) -> bool {
             | "epävarma"
             | "ei saatavilla"
             | "tyhjä"
+            | "kauppa"
+            | "ostos"
+            | "ostokset"
     )
 }
 
@@ -612,9 +626,21 @@ mod tests {
             "\"\"",
             "Selite: ",
             "???",
+            "Kauppa — ostokset",
+            "Kauppa - ostokset",
+            "Kauppa: ostokset",
+            "Kauppa",
         ] {
             assert_eq!(sanitize_description(bad), None, "{bad}");
         }
+        assert_eq!(
+            sanitize_description("Kauppahalli — lounas").as_deref(),
+            Some("Kauppahalli — lounas")
+        );
+        assert_eq!(
+            sanitize_description("Kauppa — kopiopaperi").as_deref(),
+            Some("kopiopaperi")
+        );
 
         // Enforces the 200-char .kuitti limit safely with multibyte UTF-8.
         let long = "Ä".repeat(250);
