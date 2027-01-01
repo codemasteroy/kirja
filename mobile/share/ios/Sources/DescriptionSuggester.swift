@@ -16,11 +16,9 @@ import Foundation
   @available(iOS 26.0, *)
   private func suggestDescriptionOnDevice(from receiptText: String) async -> String? {
     // Strictly on-device SystemLanguageModel only; never cloud models.
-    // The model refuses languages it does not support, and Finnish was not among them in iOS 27.3.
+    // Don't ask `supportsLocale` for Finnish: in iOS 27.4 it says no, but the model answers.
     let model = SystemLanguageModel.default
-    guard model.availability == .available, model.supportsLocale(Locale(identifier: "fi_FI")) else {
-      return nil
-    }
+    guard model.availability == .available else { return nil }
     let instructions = """
       Ehdota lyhyt ja johdonmukainen suomenkielinen kirjanpidon selite kuitin tekstistä.
       Käytä normalisoitua kaupan/toimittajan nimeä (esim. "K-Market", "Neste", "Posti") tai \

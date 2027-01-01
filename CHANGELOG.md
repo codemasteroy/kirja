@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.30.1] - 2027-01-01
+
+### Fixed
+- **Selite Suggestions on iPhone:** Kirja Kuitti now suggests a *Selite* from the photo of a receipt on iPhones with Apple Intelligence turned on. Before, it never did, because Apple doesn't list Finnish among the languages of its model. The model answers Finnish receipts all the same. An answer without the name of a shop, such as `Kauppa — ostokset`, is not shown.
+
 ## [0.30.0] - 2026-12-31
 
 ### Changed

@@ -273,7 +273,7 @@ The same view imports receipt packages (`.kuitti`) from the phone app in [`mobil
   1. Open **Google Play** → profile icon → **Manage apps & device → Updates available → Update all** (ensuring **Android AICore** and **Private Compute Services** are updated from factory stubs).
   2. Open **Settings → Security and privacy → Updates → Google Play system update**, install the update, and **reboot** the phone.
   3. While connected to Wi-Fi, add one receipt in **Kirja Kuitti**. The app asks Android's system AICore service over IPC to provision the on-device model feature (Kirja Kuitti itself has no network permissions). Once provisioned, *Selite* suggestions run completely offline.
-- **Description (*Selite*) on iPhone:** Uses Apple's on-device Foundation Models when available (requires an Apple Intelligence–capable iPhone and Finnish language support from Apple; until Apple adds Finnish, iPhones suggest date and total only).
+- **Description (*Selite*) on iPhone:** Uses Apple's on-device Foundation Models when available (requires an iPhone with Apple Intelligence turned on; other iPhones suggest date and total only). Apple doesn't officially support Finnish yet, so check the suggestion.
 
 #### Invoicing and receivables (*Laskutus*, `F9`)
 Sales invoices and credit notes with *viitenumero* or `RF` references, a live virtual barcode, PDF export, receivables aging and automatic payment matching from CSV/CAMT.053 statements:

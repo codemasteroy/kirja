@@ -207,6 +207,11 @@ fn strip_wrapping_quotes(s: &str) -> &str {
 }
 
 fn is_uncertain_sentinel(s: &str) -> bool {
+    // "Kauppa — ostokset": the model repeats the form in its instructions when it finds no shop.
+    let shop = s.split(['—', '–']).next().unwrap_or(s).trim();
+    if shop.to_lowercase() == "kauppa" {
+        return true;
+    }
     matches!(
         s.trim_end_matches('.').to_lowercase().as_str(),
         "" | "none"
@@ -612,9 +617,15 @@ mod tests {
             "\"\"",
             "Selite: ",
             "???",
+            "Kauppa — ostokset",
+            "Kauppa",
         ] {
             assert_eq!(sanitize_description(bad), None, "{bad}");
         }
+        assert_eq!(
+            sanitize_description("Kauppahalli — lounas").as_deref(),
+            Some("Kauppahalli — lounas")
+        );
 
         // Enforces the 200-char .kuitti limit safely with multibyte UTF-8.
         let long = "Ä".repeat(250);
