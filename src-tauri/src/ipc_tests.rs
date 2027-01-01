@@ -3527,7 +3527,7 @@ fn os_opened_captures_are_queued_approved_and_imported() {
 }
 
 #[test]
-fn update_check_reports_a_newer_release_and_opens_only_the_fixed_page() {
+fn update_check_reports_a_newer_release_and_opens_only_fixed_pages() {
     use crate::update_check::{test_server::serve, OPENED_URLS};
 
     let url = serve(
@@ -3553,14 +3553,20 @@ fn update_check_reports_a_newer_release_and_opens_only_the_fixed_page() {
     assert!(!h.err("check_for_update", json!({})).is_empty());
 
     // The UI cannot choose the page: extra arguments are ignored.
-    let before = OPENED_URLS.lock().unwrap().len();
-    h.ok(
-        "open_download_page",
-        json!({ "url": "https://example.invalid/" }),
-    );
-    let opened = OPENED_URLS.lock().unwrap();
-    assert!(opened.iter().all(|u| u == "https://kirjanpito.work/lataa"));
-    assert!(opened.len() > before, "open_download_page opened nothing");
+    // Other tests may open the same pages at the same time.
+    for (command, page) in [
+        ("open_download_page", "https://kirjanpito.work/lataa"),
+        ("open_gemma_terms", "https://ai.google.dev/gemma/terms"),
+    ] {
+        let count = || {
+            let opened = OPENED_URLS.lock().unwrap();
+            assert!(!opened.iter().any(|u| u.contains("example.invalid")));
+            opened.iter().filter(|u| *u == page).count()
+        };
+        let before = count();
+        h.ok(command, json!({ "url": "https://example.invalid/" }));
+        assert!(count() > before, "{command} did not open {page}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4047,8 +4053,12 @@ fn a_new_suggestion_does_not_make_a_camt_preview_old() {
 
 /// A helper program that starts, and then gives `answers` one at a time.
 #[cfg(unix)]
-fn local_model(dir: &Path, answers: &[Value]) -> std::sync::Arc<super::local_model::LocalModel> {
-    use kirja_suggest::download::ModelFile;
+fn local_model(
+    dir: &Path,
+    answers: &[Value],
+    large_needs: u64,
+) -> std::sync::Arc<super::local_model::LocalModel> {
+    use kirja_suggest::download::{Model, ModelFile};
     use std::os::unix::fs::PermissionsExt;
     let says: String = answers
         .iter()
@@ -4070,7 +4080,21 @@ fn local_model(dir: &Path, answers: &[Value]) -> std::sync::Arc<super::local_mod
     std::sync::Arc::new(super::local_model::LocalModel::for_test(
         dir.join("models"),
         helper,
-        [file("model"), file("photos")],
+        [
+            Model {
+                id: "large",
+                file: file("model"),
+                min_confidence: 900,
+                min_memory_bytes: large_needs,
+            },
+            Model {
+                id: "small",
+                file: file("small"),
+                min_confidence: 950,
+                min_memory_bytes: 0,
+            },
+        ],
+        [file("photos"), file("photos2")],
     ))
 }
 
@@ -4085,7 +4109,7 @@ fn the_model_is_not_offered_without_its_helper() {
     let h = Harness::new();
     let status = h.ok("get_model_status", json!({}));
     assert_eq!(status["is_available"], false);
-    let error = h.err("download_model", json!({ "photos": false }));
+    let error = h.err("download_model", json!({}));
     assert!(error.contains("apuohjelma"), "{error}");
 }
 
@@ -4101,7 +4125,7 @@ fn the_model_suggests_only_accounts_it_is_sure_about() {
         json!({ "Error": "x" }),
     ];
     let h = Harness::with_state(AppState {
-        local_model: local_model(dir.path(), &answers),
+        local_model: local_model(dir.path(), &answers, 0),
         ..Default::default()
     });
     let ledger = dir.path().join("a.kirja");
@@ -4112,32 +4136,32 @@ fn the_model_suggests_only_accounts_it_is_sure_about() {
     let status = h.ok("get_model_status", json!({}));
     assert_eq!(status["is_available"], true);
     assert_eq!(status["is_installed"], false);
-    assert_eq!(status["model_bytes"], 5);
+    assert_eq!(status["bytes"], 15);
     let error = h.err("suggest_purchase_account", ask("VR"));
     assert!(error.contains("ei ole ladattu"), "{error}");
 
     // The model of kirja 0.29 isn't used, but it can be deleted, also when only partly downloaded.
-    for old in [
-        "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-        "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf.part",
+    for (old, is_model) in [
+        ("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf", true),
+        ("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf.part", true),
+        ("mmproj-gemma-4-E2B-it-Q8_0.gguf", false),
     ] {
         install(dir.path(), old);
         let status = h.ok("get_model_status", json!({}));
         assert_eq!(status["is_installed"], false);
-        assert_eq!(status["has_old_model"], true);
+        assert_eq!(status["has_old_model"], is_model);
+        assert_eq!(status["has_files"], true);
         h.ok("delete_model", json!({}));
         assert!(!dir.path().join("models").join(old).exists());
     }
-    // The part for photos can be left without the model, when the download of a new one fails.
-    for photos in ["photos", "photos.part"] {
-        assert_eq!(h.ok("get_model_status", json!({}))["has_files"], false);
-        install(dir.path(), photos);
-        let status = h.ok("get_model_status", json!({}));
-        assert_eq!(status["has_files"], true);
-        assert_eq!(status["reads_photos"], false);
-        assert_eq!(status["downloaded_bytes"], 0);
-        h.ok("delete_model", json!({}));
-    }
+    // An unfinished download
+    install(dir.path(), "photos.part");
+    let status = h.ok("get_model_status", json!({}));
+    assert_eq!(status["has_files"], true);
+    assert_eq!(status["is_partly_downloaded"], true);
+    assert_eq!(status["downloaded_bytes"], 5);
+    h.ok("delete_model", json!({}));
+    assert_eq!(h.ok("get_model_status", json!({}))["has_files"], false);
 
     install(dir.path(), "model");
     let status = h.ok("get_model_status", json!({}));
@@ -4174,16 +4198,142 @@ fn the_model_suggests_only_accounts_it_is_sure_about() {
 
 #[cfg(unix)]
 #[test]
+fn the_progress_of_a_download_is_right_from_the_start_and_between_files() {
+    use super::local_model::Downloading;
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let local = local_model(dir.path(), &[], 0);
+    let h = Harness::with_state(AppState {
+        local_model: local.clone(),
+        ..Default::default()
+    });
+    let downloaded = || {
+        let status = h.ok("get_model_status", json!({}));
+        assert_eq!(status["is_downloading"], true);
+        status["downloaded_bytes"].as_u64().unwrap()
+    };
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("model.part"), "1234").unwrap();
+    std::fs::write(models.join("photos.part"), "12").unwrap();
+    let downloading = Downloading::start(local.clone(), &models).unwrap();
+    assert_eq!(downloaded(), 6);
+    // The first file is ready, and the second one hasn't started.
+    std::fs::remove_file(models.join("model.part")).unwrap();
+    install(dir.path(), "model");
+    assert_eq!(downloaded(), 7);
+    drop(downloading);
+
+    h.ok("delete_model", json!({}));
+    let _downloading = Downloading::start(local, &models).unwrap();
+    assert_eq!(downloaded(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_user_can_choose_the_small_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let choice =
+        |confidence: u16| json!({ "Choice": { "choice": "7800", "confidence": confidence } });
+    let h = Harness::with_state(AppState {
+        local_model: local_model(dir.path(), &[choice(949), choice(950)], 0),
+        ..Default::default()
+    });
+    h.create_ledger(&dir.path().join("a.kirja"));
+    let status = || h.ok("get_model_status", json!({}));
+    let choose = |model: &str| h.ok("choose_model", json!({ "model": model }));
+    assert_eq!(status()["models"], json!(["large", "small"]));
+    assert_eq!(status()["model"], "large");
+    install(dir.path(), "model");
+    // Left from something that went wrong: a part of an installed file, and a part that is too large
+    install(dir.path(), "model.part");
+    assert_eq!(status()["downloaded_bytes"], 5);
+    assert_eq!(status()["is_partly_downloaded"], false);
+    std::fs::write(dir.path().join("models/photos.part"), "1234567").unwrap();
+    assert_eq!(status()["downloaded_bytes"], 10);
+    assert_eq!(status()["bytes"], 15);
+    for part in ["model.part", "photos.part"] {
+        std::fs::remove_file(dir.path().join("models").join(part)).unwrap();
+    }
+
+    choose("small");
+    assert_eq!(status()["model"], "small");
+    assert_eq!(status()["is_installed"], false);
+    for file in ["small", "photos", "photos2"] {
+        install(dir.path(), file);
+    }
+    assert_eq!(status()["reads_photos"], true);
+    assert_eq!(status()["is_installed"], true);
+    // It must be surer than the large one.
+    let suggest = || {
+        let args = json!({ "text": "VR", "entryDate": "2026-02-12" });
+        h.ok("suggest_purchase_account", args)
+    };
+    assert_eq!(suggest(), Value::Null);
+    // A new choice ends the running model, so the answers start from the first one.
+    choose("large");
+    choose("small");
+    assert_eq!(suggest(), Value::Null);
+    assert_eq!(suggest()["account_code"], "7800");
+
+    // Another model needs what reads photos, so an unfinished part of it isn't offered for deleting.
+    h.ok("delete_model", json!({}));
+    install(dir.path(), "photos.part");
+    assert_eq!(status()["has_files"], false);
+    std::fs::remove_file(dir.path().join("models/photos.part")).unwrap();
+    install(dir.path(), "small");
+
+    // Only the chosen one is deleted.
+    h.ok("delete_model", json!({}));
+    assert_eq!(status()["is_installed"], false);
+    choose("large");
+    assert_eq!(status()["is_installed"], true);
+    assert_eq!(status()["reads_photos"], true);
+    h.ok("delete_model", json!({}));
+    assert_eq!(status()["has_files"], false);
+    assert!(!dir.path().join("models/photos").exists());
+    install(dir.path(), "photos2");
+    assert_eq!(status()["has_files"], true);
+    h.ok("delete_model", json!({}));
+    assert!(!dir.path().join("models/photos2").exists());
+    let error = h.err("choose_model", json!({ "model": "../x" }));
+    assert!(error.contains("ei voi käyttää"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_small_model_is_offered_with_little_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::with_state(AppState {
+        local_model: local_model(dir.path(), &[], u64::MAX),
+        ..Default::default()
+    });
+    // Chosen when the computer had more memory
+    install(dir.path(), "model");
+    std::fs::write(dir.path().join("models/chosen-model.txt"), "large").unwrap();
+    let status = h.ok("get_model_status", json!({}));
+    assert_eq!(status["models"], json!(["small"]));
+    assert_eq!(status["model"], "small");
+    assert_eq!(status["is_installed"], false);
+    assert_eq!(status["unsuitable_reason"], Value::Null);
+    h.err("choose_model", json!({ "model": "large" }));
+    // It can't be chosen, but it can be deleted.
+    assert_eq!(status["has_files"], true);
+    h.ok("delete_model", json!({}));
+    assert!(!dir.path().join("models/model").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn the_model_reads_a_receipt_and_earlier_vouchers_come_first() {
     let dir = tempfile::tempdir().unwrap();
     let answers = [
-        json!({ "Text": "VR — Junalippu" }),
+        json!({ "Text": "VR\\nJunalippu 113,50" }),
         json!({ "Choice": { "choice": "7800", "confidence": 990 } }),
-        json!({ "Text": "Kahvila — Lounas" }),
+        json!({ "Text": "Kahvila\\nLounas 3,00" }),
         json!({ "Text": "12,50" }),
     ];
     let h = Harness::with_state(AppState {
-        local_model: local_model(dir.path(), &answers),
+        local_model: local_model(dir.path(), &answers, 0),
         ..Default::default()
     });
     let fy = h.create_ledger(&dir.path().join("a.kirja"));
@@ -4212,6 +4362,7 @@ fn the_model_reads_a_receipt_and_earlier_vouchers_come_first() {
     let error = h.err("suggest_receipt_lines", ask("Kuitti puhelimesta"));
     assert!(error.contains("kuvien luku"), "{error}");
     install(dir.path(), "photos");
+    install(dir.path(), "photos2");
     let res = h.ok("suggest_receipt_lines", ask("Lasku 4711"));
     assert_eq!(res["description"], "VR — Junalippu — Lasku 4711");
     assert_eq!(res["chosen_account"], "7800");

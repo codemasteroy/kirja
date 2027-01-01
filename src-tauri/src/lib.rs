@@ -3544,6 +3544,12 @@ fn open_download_page() -> Result<(), String> {
     update_check::open_download_page()
 }
 
+/// Opens https://ai.google.dev/gemma/terms in the default browser. Takes no URL from the UI.
+#[tauri::command]
+fn open_gemma_terms() -> Result<(), String> {
+    update_check::open_gemma_terms()
+}
+
 #[tauri::command]
 fn set_window_theme<R: Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -4106,7 +4112,9 @@ fn command_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         list_countries,
         check_for_update,
         open_download_page,
+        open_gemma_terms,
         local_model::get_model_status,
+        local_model::choose_model,
         local_model::download_model,
         local_model::cancel_model_download,
         local_model::delete_model,

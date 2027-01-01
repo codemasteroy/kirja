@@ -1302,6 +1302,8 @@ function switchView(name) {
   document.querySelectorAll(".view").forEach((s) => {
     s.classList.toggle("active", s === view);
   });
+  // All views scroll in the same area, so a new one would open where the previous one was left.
+  if (!wasOpen) document.querySelector(".content").scrollTop = 0;
   if (name === "entry") $("v-desc").focus();
   // From the heading, a screen reader tells which view opened.
   else if (!keepsFocus) view.querySelector("h1").focus({ preventScroll: true });
@@ -2936,7 +2938,9 @@ let modelStatus = null;
 let modelTimer = null;
 let modelSuggesting = false;
 
-const formatGb = (bytes) => `${(bytes / 1e9).toFixed(1).replace(".", ",")} Gt`;
+const formatSize = (bytes) => (
+  bytes < 1e8 ? `${Math.ceil(bytes / 1e6)} Mt` : `${(bytes / 1e9).toFixed(1).replace(".", ",")} Gt`
+);
 
 async function refreshModelStatus() {
   clearTimeout(modelTimer);
@@ -2957,51 +2961,73 @@ function renderModelCard() {
   const s = modelStatus;
   $("model-card").classList.toggle("hidden", !s.is_available);
   if (!s.is_available) return;
-  const next = s.is_installed ? s.photo_bytes : s.model_bytes;
+  $("model-choice").classList.toggle("hidden", s.models.length < 2 || Boolean(s.unsuitable_reason));
+  for (const radio of document.querySelectorAll('#model-choice input')) {
+    radio.checked = radio.value === s.model;
+    radio.disabled = s.is_downloading;
+  }
+  $("model-terms").classList.toggle("hidden", s.model !== "small" || Boolean(s.unsuitable_reason));
   const canDownload = !s.is_downloading && !s.unsuitable_reason && !s.reads_photos;
+  const left = formatSize(s.bytes - s.downloaded_bytes);
   const progress = $("model-progress");
   progress.classList.toggle("hidden", !s.is_downloading);
-  progress.max = next;
-  progress.value = Math.min(s.downloaded_bytes, next);
+  progress.max = s.bytes;
+  progress.value = s.downloaded_bytes;
   let text = s.unsuitable_reason;
-  if (s.is_downloading) text = `Ladataan ${formatGb(s.downloaded_bytes)} / ${formatGb(next)}. Voit jatkaa työtä.`;
-  else if (!text && s.reads_photos) text = "Käytössä. Malli lukee myös kuittien kuvat.";
+  if (s.is_downloading) text = `Ladataan ${formatSize(s.downloaded_bytes)} / ${formatSize(s.bytes)}. Voit jatkaa työtä.`;
+  else if (!text && s.reads_photos) text = "Käytössä. Myös kuittien kuvat luetaan.";
   else if (!text && s.is_installed) {
-    text = `Käytössä. Kuvien luku vaatii ${formatGb(next)} lisää levytilaa, ja yhden kuvan luku kestää 10–30 sekuntia.`;
+    text = `Käytössä. Lataa vielä kuvien luku (${left}), niin myyjä luetaan kuitin kuvasta.`;
   } else if (!text && s.has_old_model) {
-    text = `Kirjassa on uusi malli, joka ehdottaa tilejä tarkemmin. Lataa se (${formatGb(next)}), niin ehdotukset toimivat taas. Vanha malli poistetaan samalla.`;
+    text = `Kirjassa on uusi malli, joka ehdottaa tilejä tarkemmin. Lataa se (${left}), niin ehdotukset toimivat taas. Vanha malli poistetaan samalla.`;
   } else if (!text) {
-    text = `Ei ladattu. Malli vie ${formatGb(next)} levytilaa ja ehdotuksen ajan noin 3 Gt muistia. Se ladataan osoitteesta huggingface.co.`;
+    text = `Ei ladattu. Ladattavaa on ${left} osoitteesta huggingface.co.`;
   }
   // The same text again would be read aloud again.
   if ($("model-status").textContent !== text) $("model-status").textContent = text;
   const hadFocus = $("model-card").contains(document.activeElement);
   const download = $("btn-model-download");
-  const verb = s.downloaded_bytes ? "Jatka latausta" : s.is_installed ? "Lataa kuvien luku" : "Lataa malli";
-  download.textContent = `${verb} (${formatGb(next)})`;
+  const verb = s.is_partly_downloaded ? "Jatka latausta" : s.is_installed ? "Lataa kuvien luku" : "Lataa malli";
+  download.textContent = `${verb} (${left})`;
   download.classList.toggle("hidden", !canDownload);
   $("btn-model-cancel").classList.toggle("hidden", !s.is_downloading);
   $("btn-model-delete").classList.toggle("hidden", s.is_downloading || !s.has_files);
   // The button that was pressed is now hidden.
   if (hadFocus && document.activeElement.classList.contains("hidden")) {
-    $("model-card").querySelector("button:not(.hidden)")?.focus();
+    $("model-card").querySelector(".btn:not(.hidden)")?.focus();
   }
 }
 
 $("btn-model-download").addEventListener("click", async () => {
   if (modelStatus.is_downloading) return;
-  const photos = modelStatus.is_installed;
   modelStatus.is_downloading = true;
   renderModelCard();
-  const done = invoke("download_model", { photos });
+  const done = invoke("download_model");
   modelTimer = setTimeout(refreshModelStatus, 1000);
   try {
     await done;
-    showToast(photos ? "Kuvien luku on ladattu." : "Kielimalli on ladattu.");
+    showToast("Lataus on valmis.");
   } catch (err) {
     showToast(String(err), true);
   }
   await refreshModelStatus();
+});
+
+$("model-choice").addEventListener("change", async (e) => {
+  try {
+    await invoke("choose_model", { model: e.target.value });
+  } catch (err) {
+    showToast(String(err), true);
+  }
+  await refreshModelStatus();
+});
+
+$("btn-model-terms").addEventListener("click", async () => {
+  try {
+    await invoke("open_gemma_terms");
+  } catch (err) {
+    showToast(String(err), true);
+  }
 });
 
 $("btn-model-cancel").addEventListener("click", async () => {
@@ -3015,7 +3041,7 @@ $("btn-model-cancel").addEventListener("click", async () => {
 $("btn-model-delete").addEventListener("click", async () => {
   const ok = await invoke("ask_confirm", {
     title: "Poista kielimalli",
-    message: "Poistetaanko kielimallin tiedostot tietokoneelta? Kirjanpitoon poisto ei vaikuta.",
+    message: "Poistetaanko valitun kielimallin tiedostot tietokoneelta? Kirjanpitoon poisto ei vaikuta.",
     confirmLabel: "Poista",
   });
   if (!ok) return;
@@ -3061,6 +3087,8 @@ $("btn-csv-suggest").addEventListener("click", async () => {
   const button = $("btn-csv-suggest");
   if (modelSuggesting) {
     stopModelSuggestions = true;
+    // The model finishes the answer it is working on. The button isn't disabled, to keep its focus.
+    button.textContent = "Keskeytetään…";
     return;
   }
   const rows = csvRowsForModel();
@@ -3074,8 +3102,8 @@ $("btn-csv-suggest").addEventListener("click", async () => {
   const canFill = (tr) => tr.isConnected && csvRowsForModel().includes(tr);
   try {
     for (const [i, tr] of rows.entries()) {
-      button.textContent = `Keskeytä (${i + 1}/${rows.length})`;
       if (stopModelSuggestions || statementBooking) break;
+      button.textContent = `Keskeytä (${i + 1}/${rows.length})`;
       // Removed or edited meanwhile, or another statement was opened
       if (!canFill(tr)) continue;
       const asked = state(tr);
@@ -3209,10 +3237,11 @@ $("btn-draft-suggest").addEventListener("click", async () => {
 // Saved with the draft, so whoever approves it also knows where the suggestion came from.
 function addModelNote({ description, chosen_account }) {
   const parts = [];
-  if (description) parts.push("luki selitteen kuvasta");
-  if (chosen_account) parts.push(`ehdotti tiliä ${chosen_account}`);
+  if (description) parts.push("selite luettiin kuvasta tekstintunnistuksella");
+  if (chosen_account) parts.push(`kielimalli ehdotti tiliä ${chosen_account}`);
   if (!parts.length) return;
-  const note = `Kielimalli ${parts.join(" ja ")}. Tarkista ennen hyväksymistä.`;
+  const text = parts.join(", ja ");
+  const note = `${text[0].toUpperCase()}${text.slice(1)}. Tarkista ennen hyväksymistä.`;
   const others = (editingDraftNotes || "").split("\n").filter((l) => l && l !== note);
   editingDraftNotes = [...others, note].join("\n");
   $("editing-draft-notes").textContent = editingDraftNotes;

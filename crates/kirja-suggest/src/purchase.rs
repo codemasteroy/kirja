@@ -3,16 +3,7 @@
 use chrono::NaiveDate;
 use kirja_core::{vat_code_on_date, Account, AccountType, VatCode, VatDirection};
 
-/// The least confidence, in thousandths, of an answer that is shown. The model never says that it
-/// doesn't know. With 99 sellers from open data, all 51 answers above this were right.
-/// `examples/evaluate.rs` measures it with a real ledger.
-pub const MIN_CONFIDENCE: u16 = 900;
-
 const MAX_NAME_CHARS: usize = 80;
-
-/// What to read from the photo of a receipt.
-pub const PHOTO_REQUEST: &str = "Lue kuitista myyjän nimi ja mitä on ostettu. Jätä hinnat pois. \
-     Vastaa yhdellä rivillä muodossa: Myyjä — ostokset";
 
 /// The accounts a purchase can be booked to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,19 +41,6 @@ impl PurchaseAccounts {
 /// The question about a purchase. `text` names the seller, and maybe what was bought.
 pub fn question(text: &str) -> String {
     format!("Osto: {}", one_line(text))
-}
-
-/// The answer to [`PHOTO_REQUEST`] as a description, or `None` if nothing was read.
-pub fn seller_from_photo(answer: &str) -> Option<String> {
-    let line = one_line(answer.trim().lines().next()?);
-    // The model sometimes repeats the form it was asked for.
-    let line = ["Myyjä — ", "Myyjä: "]
-        .iter()
-        .find_map(|start| line.strip_prefix(start))
-        .unwrap_or(&line)
-        .trim();
-    let text: String = line.chars().take(200).collect();
-    text.chars().any(char::is_alphabetic).then_some(text)
 }
 
 fn one_line(text: &str) -> String {
@@ -133,15 +111,6 @@ mod tests {
         assert_eq!(offered.codes, ["4000"]);
         assert!(offered.instructions.ends_with("\n4000 Tili 4000\n\n"));
         assert_eq!(PurchaseAccounts::new(&accounts[..1]), None);
-    }
-
-    #[test]
-    fn photo_answers_become_descriptions() {
-        let read = |s| seller_from_photo(s);
-        assert_eq!(read("Myyjä — VR — Matka\nx").as_deref(), Some("VR — Matka"));
-        assert_eq!(read(" Posti  Oy ").as_deref(), Some("Posti Oy"));
-        assert_eq!(read("— 12,50"), None);
-        assert_eq!(read(""), None);
     }
 
     #[test]

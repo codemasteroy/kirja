@@ -25,8 +25,9 @@ const entry = (n, more) => ({
 
 export const backend = {
   model: {
+    models: ["large", "small"], model: "large",
     is_available: true, unsuitable_reason: null, is_installed: true, reads_photos: false,
-    is_downloading: false, downloaded_bytes: 0, model_bytes: 2620370976, photo_bytes: 557368096,
+    is_downloading: false, downloaded_bytes: 2620370464, bytes: 2633239005,
   },
   pickedFile: "/tmp/tiliote.csv",
   csvInspection: {

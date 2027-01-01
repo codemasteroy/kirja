@@ -50,8 +50,26 @@ L4, about 1 to 1.60 dollars an hour. It is slower, and two jobs on it never star
 needs a quota from Google. The job is stopped after 4 hours, or `HOURS`. The result is a file for `kirja-model`, quantized
 the same way as the model kirja uses now. The base is Google's unquantized version of that model (Apache 2.0).
 
-Only the text part is trained, so the file for photos doesn't change. The text part also writes what is read
-from a photo, so test receipt photos too before kirja uses a new model.
+### The small model
+
+`train_small.py` fine-tunes FunctionGemma 270M or Gemma 3 270M with the same examples. This trains one of
+them in three ways on one GPU, and keeps three versions of each:
+
+```bash
+GPU=a100 JOB=job_versions.sh training/vertex.sh PROJECT NAME functiongemma
+```
+
+The one kirja uses is from the first run (LoRA, the lowest validation loss). Runs differ: later versions
+chose the right account about as often, but were more often sure of a wrong one. Compare them with
+`score.py --examples data/examples/validation.jsonl`, and use the test examples only for the chosen one.
+
+With 99 sellers of the test examples:
+
+| | Large (Gemma 4 E2B) | Small (FunctionGemma 270M) | Not used (Gemma 3 270M) |
+|---|---|---|---|
+| Right account | 80 | 68 | 75 |
+| Confidence at least 90 % | 51, all right | 41, 39 right | 63, 55 right |
+| Confidence at least 95 % | 42, all right | 30, all right | 55, 49 right |
 
 The validation loss was the lowest in the middle of the first training, after one of two epochs, and the
 adapter from there was kept. Longer training with the same examples won't help.

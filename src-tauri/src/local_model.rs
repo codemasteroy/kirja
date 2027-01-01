@@ -14,17 +14,19 @@ use kirja_core::{
     names_party, shorten, Account, ReceiptMimeType, VatCode, MAX_VOUCHER_DESCRIPTION_CHARS,
 };
 use kirja_storage::LedgerStore;
-use kirja_suggest::download::{delete_old_model, has_old_model, ModelFile, MODEL, PHOTO_MODEL};
+use kirja_suggest::download::{
+    delete_old_files, has_old_files, has_old_model, Model, ModelFile, MODELS, PHOTO_READERS,
+};
 use kirja_suggest::process::{helper_path, ModelProcess};
 use kirja_suggest::protocol::Start;
-use kirja_suggest::{
-    computer, purchase_vat, question, seller_from_photo, PurchaseAccounts, PurchaseVat,
-    MIN_CONFIDENCE, PHOTO_REQUEST,
-};
+use kirja_suggest::{computer, purchase_vat, question, receipt, PurchaseAccounts, PurchaseVat};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use super::{open_confirmed, AppState, STATE_LOST};
+
+/// The file in the folder of the models that has the `id` of the one the user chose.
+const CHOSEN: &str = "chosen-model.txt";
 
 #[derive(Default)]
 pub struct LocalModel {
@@ -32,23 +34,31 @@ pub struct LocalModel {
     /// next to it.
     dir: Option<PathBuf>,
     helper: Option<PathBuf>,
-    files: Option<[ModelFile; 2]>,
+    models: Option<[Model; 2]>,
+    photo_readers: Option<[ModelFile; 2]>,
     /// The running helper. It ends by itself when it has had no questions for a while.
     process: Mutex<Option<ModelProcess>>,
     is_downloading: AtomicBool,
     /// Held while a download starts and while the files are deleted, so that only one happens.
     files_lock: Mutex<()>,
     cancel: AtomicBool,
-    downloaded_bytes: AtomicU64,
+    /// Of each of the `files` of the model, while they are downloaded.
+    downloaded_bytes: [AtomicU64; 3],
 }
 
 impl LocalModel {
     #[cfg(all(test, unix))]
-    pub fn for_test(dir: PathBuf, helper: PathBuf, files: [ModelFile; 2]) -> Self {
+    pub fn for_test(
+        dir: PathBuf,
+        helper: PathBuf,
+        models: [Model; 2],
+        photo_readers: [ModelFile; 2],
+    ) -> Self {
         Self {
             dir: Some(dir),
             helper: Some(helper),
-            files: Some(files),
+            models: Some(models),
+            photo_readers: Some(photo_readers),
             ..Self::default()
         }
     }
@@ -68,9 +78,47 @@ impl LocalModel {
         self.helper.clone().or_else(helper_path)
     }
 
-    /// The model, and its part that reads photos.
-    fn files(&self) -> [ModelFile; 2] {
-        self.files.unwrap_or([MODEL, PHOTO_MODEL])
+    /// The models this computer has enough memory for, the best first.
+    fn models(&self) -> Vec<Model> {
+        let mut models = self.models.unwrap_or(MODELS).to_vec();
+        models.retain(|m| computer::has_memory(m.min_memory_bytes));
+        models
+    }
+
+    /// The large model stays on the disk if the computer has less memory than before.
+    fn unusable_files(&self) -> impl Iterator<Item = ModelFile> {
+        (self.models.unwrap_or(MODELS).into_iter())
+            .filter(|m| !computer::has_memory(m.min_memory_bytes))
+            .map(|m| m.file)
+    }
+
+    fn photo_readers(&self) -> [ModelFile; 2] {
+        self.photo_readers.unwrap_or(PHOTO_READERS)
+    }
+
+    fn reads_photos(&self, dir: &Path) -> bool {
+        self.photo_readers().iter().all(|f| f.is_installed(dir))
+    }
+
+    /// What the model needs, in the order it is downloaded in.
+    fn files(&self, model: Model) -> [ModelFile; 3] {
+        let [finder, reader] = self.photo_readers();
+        [model.file, finder, reader]
+    }
+
+    /// Whether what reads photos is also for another model.
+    fn is_other_installed(&self, model: Model, dir: &Path) -> bool {
+        (self.models().iter()).any(|m| m.id != model.id && m.file.is_installed(dir))
+    }
+
+    /// The model the user chose, or the best one.
+    fn model(&self, dir: &Path) -> Result<Model, String> {
+        let models = self.models();
+        let chosen = std::fs::read_to_string(dir.join(CHOSEN)).unwrap_or_default();
+        (models.iter().find(|m| m.id == chosen.trim()))
+            .or(models.first())
+            .copied()
+            .ok_or_else(|| "Tietokoneessa on liian vähän muistia mallille.".into())
     }
 
     /// Run `ask` with the helper, started for these accounts.
@@ -78,7 +126,7 @@ impl LocalModel {
         &self,
         dir: &Path,
         accounts: PurchaseAccounts,
-        ask: impl FnOnce(&mut ModelProcess) -> Result<T, String>,
+        ask: impl FnOnce(&mut Chooser<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         let helper = self
             .helper()
@@ -88,8 +136,8 @@ impl LocalModel {
         }
         let mut process = self.process.lock().map_err(|_| STATE_LOST.to_string())?;
         // After the lock, because the files can be deleted while this waits.
-        let [model, photos] = self.files();
-        if !model.is_installed(dir) {
+        let model = self.model(dir)?;
+        if !model.file.is_installed(dir) {
             return Err("Kielimallia ei ole ladattu.".into());
         }
         let text = |file: ModelFile| {
@@ -99,8 +147,13 @@ impl LocalModel {
                 .ok_or("Mallin kansion nimessä on merkkejä, joita malli ei osaa lukea.")
         };
         let start = Start {
-            model: text(model)?,
-            projector: photos.is_installed(dir).then(|| text(photos)).transpose()?,
+            model: text(model.file)?,
+            photo_readers: if self.reads_photos(dir) {
+                let [finder, reader] = self.photo_readers();
+                Some([text(finder)?, text(reader)?])
+            } else {
+                None
+            },
             instructions: accounts.instructions,
             choices: accounts.codes,
         };
@@ -110,17 +163,30 @@ impl LocalModel {
             *process = Some(ModelProcess::start(&helper, start)?);
         }
         match process.as_mut() {
-            Some(p) => ask(p),
+            Some(process) => ask(&mut Chooser {
+                process,
+                min_confidence: model.min_confidence,
+            }),
             None => Err(STATE_LOST.into()),
         }
     }
 }
 
+/// The running model, and how sure it must be.
+struct Chooser<'a> {
+    process: &'a mut ModelProcess,
+    min_confidence: u16,
+}
+
+/// What isn't about all models is about the chosen one.
 #[derive(Serialize)]
 pub struct ModelStatus {
+    /// The models that can be chosen on this computer.
+    models: Vec<&'static str>,
+    model: &'static str,
     /// Whether this version of the app has the helper program.
     is_available: bool,
-    /// Why the model can't be run on this computer.
+    /// Why no model can be run on this computer.
     unsuitable_reason: Option<String>,
     is_installed: bool,
     /// The user has only a model of an earlier version, which isn't used any more.
@@ -129,10 +195,11 @@ pub struct ModelStatus {
     has_files: bool,
     reads_photos: bool,
     is_downloading: bool,
-    /// Of the file that is downloaded now or next: the model, and after it the part for photos.
+    /// A download was not finished.
+    is_partly_downloaded: bool,
+    /// Of `bytes`, which is the size of the model and of what reads photos.
     downloaded_bytes: u64,
-    model_bytes: u64,
-    photo_bytes: u64,
+    bytes: u64,
 }
 
 #[tauri::command]
@@ -142,36 +209,76 @@ pub fn get_model_status<R: Runtime>(
 ) -> Result<ModelStatus, String> {
     let local = &state.local_model;
     let dir = local.dir(&app)?;
-    let files = local.files();
-    let is_installed = files[0].is_installed(&dir);
-    let has_old_model = has_old_model(&dir);
+    let model = local.model(&dir)?;
+    let files = local.files(model);
+    let is_installed = model.file.is_installed(&dir);
     let is_downloading = local.is_downloading.load(Acquire);
+    // Each missing file, and how much of it there is
+    let missing: Vec<(&ModelFile, u64)> = (files.iter().zip(&local.downloaded_bytes))
+        .filter(|(f, _)| !f.is_installed(&dir))
+        .map(|(f, now)| match is_downloading {
+            true => (f, now.load(Relaxed)),
+            false => (f, f.downloaded_bytes(&dir)),
+        })
+        .collect();
+    let left: u64 = (missing.iter())
+        .map(|(f, part)| f.bytes.saturating_sub(*part))
+        .sum();
+    let bytes = files.iter().map(|f| f.bytes).sum();
     Ok(ModelStatus {
+        models: local.models().iter().map(|m| m.id).collect(),
+        model: model.id,
         is_available: local.helper().is_some(),
         unsuitable_reason: computer::unsuitable_reason(),
         is_installed,
-        has_old_model: has_old_model && !is_installed,
-        has_files: has_old_model
-            || (files.iter()).any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0),
-        reads_photos: is_installed && files[1].is_installed(&dir),
+        has_old_model: has_old_model(&dir) && !is_installed,
+        has_files: has_old_files(&dir)
+            || (local.unusable_files())
+                .any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0)
+            || is_installed
+            || model.file.downloaded_bytes(&dir) > 0
+            || (!local.is_other_installed(model, &dir)
+                && (local.photo_readers().iter())
+                    .any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0)),
+        reads_photos: is_installed && local.reads_photos(&dir),
         is_downloading,
-        downloaded_bytes: if is_downloading {
-            local.downloaded_bytes.load(Relaxed)
-        } else {
-            files[usize::from(is_installed)].downloaded_bytes(&dir)
-        },
-        model_bytes: files[0].bytes,
-        photo_bytes: files[1].bytes,
+        is_partly_downloaded: missing.iter().any(|(_, part)| *part > 0),
+        downloaded_bytes: bytes - left,
+        bytes,
     })
 }
 
-/// Download the model, or with `photos` its part that reads photos. Goes on from where an earlier
-/// download ended.
+/// Use this model from now on. The files of the other one are kept.
+#[tauri::command]
+pub fn choose_model<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    model: String,
+) -> Result<(), String> {
+    let local = &state.local_model;
+    let _lock = local.files_lock.lock().map_err(|_| STATE_LOST)?;
+    if local.is_downloading.load(Acquire) {
+        return Err("Mallia ladataan. Keskeytä lataus ensin.".into());
+    }
+    if !local.models().iter().any(|m| m.id == model) {
+        return Err("Tätä mallia ei voi käyttää tällä tietokoneella.".into());
+    }
+    let dir = local.dir(&app)?;
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(CHOSEN), model))
+        .map_err(|e| format!("Valintaa ei voitu tallentaa: {e}"))?;
+    // Frees the memory of the other one. If it is answering, the next question replaces it.
+    if let Ok(mut process) = local.process.try_lock() {
+        *process = None;
+    }
+    Ok(())
+}
+
+/// Download the model and what reads photos. Goes on from where an earlier download ended.
 #[tauri::command]
 pub async fn download_model<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
-    photos: bool,
 ) -> Result<(), String> {
     let local = Arc::clone(&state.local_model);
     if local.helper().is_none() {
@@ -181,31 +288,36 @@ pub async fn download_model<R: Runtime>(
         return Err(reason);
     }
     let dir = local.dir(&app)?;
-    let file = local.files()[usize::from(photos)];
-    let downloading = Downloading::start(local, file.downloaded_bytes(&dir))?;
+    let downloading = Downloading::start(local, &dir)?;
     blocking(move || {
         let local = &downloading.0;
-        if !photos {
-            // First, so that both don't need to fit on the disk.
-            delete_old_model(&dir)?;
+        // First, so that both don't need to fit on the disk.
+        delete_old_files(&dir)?;
+        let files = local.files(local.model(&dir)?);
+        for (file, progress) in files.iter().zip(&local.downloaded_bytes) {
+            file.download(&dir, progress, &local.cancel)?;
         }
-        file.download(&dir, &local.downloaded_bytes, &local.cancel)
+        Ok(())
     })
     .await
 }
 
 /// A download that is going on. It ends when this is dropped, also if the download panics.
-struct Downloading(Arc<LocalModel>);
+pub(super) struct Downloading(Arc<LocalModel>);
 
 impl Downloading {
-    fn start(local: Arc<LocalModel>, downloaded_bytes: u64) -> Result<Self, String> {
+    pub(super) fn start(local: Arc<LocalModel>, dir: &Path) -> Result<Self, String> {
         let lock = local.files_lock.lock().map_err(|_| STATE_LOST)?;
         if local.is_downloading.load(Acquire) {
             return Err("Mallia ladataan jo.".into());
         }
-        // Before the download shows, so that this doesn't clear a cancel of it.
+        // Before the download shows, so that this doesn't clear a cancel of it, and the progress
+        // isn't that of an earlier one.
         local.cancel.store(false, Relaxed);
-        local.downloaded_bytes.store(downloaded_bytes, Relaxed);
+        let files = local.files(local.model(dir)?);
+        for (file, progress) in files.iter().zip(&local.downloaded_bytes) {
+            progress.store(file.downloaded_bytes(dir), Relaxed);
+        }
         local.is_downloading.store(true, Release);
         drop(lock);
         Ok(Self(local))
@@ -223,7 +335,7 @@ pub fn cancel_model_download(state: State<'_, AppState>) {
     state.local_model.cancel.store(true, Relaxed);
 }
 
-/// End the model and delete its files.
+/// End the model and delete the files of the chosen one.
 #[tauri::command]
 pub async fn delete_model<R: Runtime>(
     app: AppHandle<R>,
@@ -239,10 +351,16 @@ pub async fn delete_model<R: Runtime>(
             return Err("Mallia ladataan. Keskeytä lataus ensin.".into());
         }
         *process = None;
-        for file in local.files() {
+        let model = local.model(&dir)?;
+        for file in local.unusable_files().chain([model.file]) {
             file.delete(&dir)?;
         }
-        delete_old_model(&dir)
+        if !local.is_other_installed(model, &dir) {
+            for file in local.photo_readers() {
+                file.delete(&dir)?;
+            }
+        }
+        delete_old_files(&dir)
     })
     .await
 }
@@ -280,15 +398,15 @@ impl Books {
     /// The account the model is sure enough about, with the VAT of a purchase on `date`.
     fn choose(
         &self,
-        process: &mut ModelProcess,
+        chooser: &mut Chooser<'_>,
         text: &str,
         date: NaiveDate,
     ) -> Result<Option<(&Account, PurchaseVat<'_>)>, String> {
         if !names_party(text) {
             return Ok(None);
         }
-        let (code, confidence) = process.choose(question(text))?;
-        if confidence < MIN_CONFIDENCE {
+        let (code, confidence) = chooser.process.choose(question(text))?;
+        if confidence < chooser.min_confidence {
             return Ok(None);
         }
         let account = self.accounts.iter().find(|a| a.code == code);
@@ -324,8 +442,8 @@ pub async fn suggest_purchase_account<R: Runtime>(
     let dir = local.dir(&app)?;
     let books = Books::read(&open_confirmed(&state, &ledger_path, "Tiliä ei ehdotettu")?)?;
     blocking(move || {
-        local.with_process(&dir, books.purchase_accounts()?, |process| {
-            let chosen = books.choose(process, &text, entry_date)?;
+        local.with_process(&dir, books.purchase_accounts()?, |chooser| {
+            let chosen = books.choose(chooser, &text, entry_date)?;
             Ok(chosen.map(|(account, vat)| {
                 let (code, vat_account) = match vat {
                     PurchaseVat::None => (None, None),
@@ -345,7 +463,7 @@ pub async fn suggest_purchase_account<R: Runtime>(
 
 #[derive(Debug, Default, Serialize)]
 pub struct ReceiptSuggestion {
-    /// The seller and the purchases, if the model read them from the photo.
+    /// The seller and the purchases, if they were read from the photo.
     description: Option<String>,
     /// Empty if there is nothing to suggest.
     lines: Vec<SuggestedLine>,
@@ -355,7 +473,7 @@ pub struct ReceiptSuggestion {
 
 /// The lines of a phone receipt that has none. `description` and `entry_date` are what the form has
 /// now. An earlier voucher comes first. If there is none and the description names no seller, the
-/// model reads the photo.
+/// photo is read.
 #[tauri::command]
 pub async fn suggest_receipt_lines<R: Runtime>(
     app: AppHandle<R>,
@@ -392,7 +510,7 @@ pub async fn suggest_receipt_lines<R: Runtime>(
         });
     }
     let photo = if !names_party(&description) {
-        if !local.files()[1].is_installed(&dir) {
+        if !local.reads_photos(&dir) {
             return Err(
                 "Kirjoita selitteeseen myyjä, tai lataa myös kuvien luku (Asetukset, F10).".into(),
             );
@@ -418,11 +536,11 @@ pub async fn suggest_receipt_lines<R: Runtime>(
     drop(store);
 
     blocking(move || {
-        local.with_process(&dir, books.purchase_accounts()?, |process| {
+        local.with_process(&dir, books.purchase_accounts()?, |chooser| {
             let mut read = None;
             if let Some(photo) = &photo {
-                let answer = process.read_photo(photo, PHOTO_REQUEST)?;
-                let Some(text) = seller_from_photo(&answer) else {
+                let answer = chooser.process.read_photo(photo)?;
+                let Some(text) = receipt::describe(&answer) else {
                     return Ok(ReceiptSuggestion::default());
                 };
                 let suggester = LineSuggester::new(&vouchers, &books.accounts, &books.vat_codes);
@@ -436,7 +554,7 @@ pub async fn suggest_receipt_lines<R: Runtime>(
                 read = Some(text);
             }
             let text = read.as_deref().unwrap_or(&description);
-            let chosen = books.choose(process, text, draft.entry_date)?;
+            let chosen = books.choose(chooser, text, draft.entry_date)?;
             let lines = chosen.map(|(account, vat)| {
                 let vat = match vat {
                     PurchaseVat::None => None,
@@ -474,14 +592,13 @@ mod tests {
     fn only_one_download_goes_on_and_a_cancel_is_for_it() {
         let local = Arc::new(LocalModel::default());
         local.cancel.store(true, Relaxed);
-        let first = Downloading::start(Arc::clone(&local), 7).unwrap();
+        let first = Downloading::start(Arc::clone(&local), Path::new("none")).unwrap();
         assert!(!local.cancel.load(Relaxed));
-        assert_eq!(local.downloaded_bytes.load(Relaxed), 7);
         local.cancel.store(true, Relaxed);
-        assert!(Downloading::start(Arc::clone(&local), 0).is_err());
+        assert!(Downloading::start(Arc::clone(&local), Path::new("none")).is_err());
         assert!(local.cancel.load(Relaxed));
         drop(first);
-        assert!(Downloading::start(local, 0).is_ok());
+        assert!(Downloading::start(local, Path::new("none")).is_ok());
     }
 
     #[test]

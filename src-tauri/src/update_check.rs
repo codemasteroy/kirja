@@ -15,6 +15,9 @@ pub const UPDATE_URL: &str = "https://kirjanpito.work/version.json";
 /// Fixed download page. The notice never opens a link taken from the response.
 pub const DOWNLOAD_PAGE_URL: &str = "https://kirjanpito.work/lataa";
 
+/// The terms of the small language model, which its settings link to.
+pub const GEMMA_TERMS_URL: &str = "https://ai.google.dev/gemma/terms";
+
 const MAX_BODY_BYTES: u64 = 4 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_VERSION_LEN: usize = 64;
@@ -184,11 +187,16 @@ pub fn open_download_page() -> Result<(), String> {
     open_in_browser(DOWNLOAD_PAGE_URL)
 }
 
+/// Opens the Gemma Terms of Use in the user's default browser.
+pub fn open_gemma_terms() -> Result<(), String> {
+    open_in_browser(GEMMA_TERMS_URL)
+}
+
 #[cfg(not(test))]
 fn open_in_browser(url: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
-    // `url` is always the constant above, never user or server input. The launcher is named
+    // `url` is always one of the constants above, never user or server input. The launcher is named
     // by absolute path where it has a fixed location: on Windows a bare name is searched
     // first in the app's folder and the current folder, where a downloaded file could sit.
     #[cfg(target_os = "macos")]

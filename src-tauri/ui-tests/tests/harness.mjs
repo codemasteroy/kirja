@@ -182,6 +182,7 @@ function installFakeTauri({ snapshot, opts }) {
       );
     },
     open_download_page: () => null,
+    open_gemma_terms: () => null,
     inspect_csv_statement: () => clone(opts.csvInspection),
     preview_csv_statement: () => clone(opts.csvPreview),
     // Without VAT: the lines of the invoice, the payroll split, or one debit and one credit line.
@@ -279,20 +280,23 @@ function installFakeTauri({ snapshot, opts }) {
       const m = state.model ?? { is_available: false };
       return clone({ has_files: Boolean(m.is_installed || m.has_old_model || m.downloaded_bytes), ...m });
     },
-    download_model: async ({ photos }) => {
+    choose_model: ({ model }) => {
+      Object.assign(state.model, { is_installed: false, reads_photos: false }, opts.otherModels?.[model], { model });
+      return null;
+    },
+    download_model: async () => {
       state.model.is_downloading = true;
-      if (!photos) state.model.has_old_model = false;
+      state.model.has_old_model = false;
       const error = await new Promise((resolve) => { state.endDownload = resolve; });
       state.model.is_downloading = false;
+      state.model.is_partly_downloaded = Boolean(error);
       if (error) throw error;
-      if (photos) state.model.reads_photos = true;
-      else state.model.is_installed = true;
-      state.model.downloaded_bytes = 0;
+      Object.assign(state.model, { is_installed: true, reads_photos: true, downloaded_bytes: state.model.bytes });
       return null;
     },
     cancel_model_download: () => { state.endDownload("Lataus keskeytettiin."); return null; },
     delete_model: () => {
-      Object.assign(state.model, { is_installed: false, has_old_model: false, has_files: false, reads_photos: false, downloaded_bytes: 0 });
+      Object.assign(state.model, { is_installed: false, has_old_model: false, has_files: false, reads_photos: false, is_partly_downloaded: false, downloaded_bytes: 0 });
       return null;
     },
     suggest_purchase_account: async ({ text }) => {

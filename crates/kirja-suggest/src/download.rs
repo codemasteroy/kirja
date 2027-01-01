@@ -26,41 +26,96 @@ pub struct ModelFile {
     pub sha256: &'static str,
 }
 
+/// A model the user can choose.
+#[derive(Debug, Clone, Copy)]
+pub struct Model {
+    pub id: &'static str,
+    pub file: ModelFile,
+    /// The least confidence, in thousandths, of an answer that is shown. The model never says that it
+    /// doesn't know. `examples/evaluate.rs` measures it with a real ledger.
+    pub min_confidence: u16,
+    /// The least memory of a computer that the model is offered on.
+    pub min_memory_bytes: u64,
+}
+
+/// The models, the best first. `training/README.md` has their results.
+pub const MODELS: [Model; 2] = [
+    Model {
+        id: "large",
+        file: LARGE_MODEL,
+        min_confidence: 900,
+        // A computer sold with 8 GB shows less, because a part is kept for the graphics.
+        min_memory_bytes: 7_000_000_000,
+    },
+    Model {
+        id: "small",
+        file: SMALL_MODEL,
+        // With 900 it made more mistakes than the large model.
+        min_confidence: 950,
+        min_memory_bytes: 0,
+    },
+];
+
 /// Gemma 4 E2B by Google, Apache 2.0, fine-tuned by us to choose accounts. Its page on
 /// Hugging Face tells how.
-pub const MODEL: ModelFile = ModelFile {
+const LARGE_MODEL: ModelFile = ModelFile {
     name: "kirja-gemma-4-E2B-Q4_0.gguf",
     url: "https://huggingface.co/kirjanpito/kirja-gemma-4-E2B-GGUF/resolve/7cb5b80f27b3495fd4a428dc9a08054aeb7b90f6/kirja-gemma-4-E2B-Q4_0.gguf",
     bytes: 2_620_370_464,
     sha256: "30a43bf4a7d8beee08a04ae433d6d891c27ee93a457d78476dfc0456a1820859",
 };
 
-/// The model of kirja 0.29, which isn't used any more.
-const OLD_MODEL: &str = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf";
-
-/// The part of the original model that reads images. It wasn't changed by the fine-tuning.
-pub const PHOTO_MODEL: ModelFile = ModelFile {
-    name: "mmproj-gemma-4-E2B-it-Q8_0.gguf",
-    url: "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/mmproj-gemma-4-E2B-it-Q8_0.gguf",
-    bytes: 557_368_096,
-    sha256: "042cc2561806cd3b5cb5efb25cab76911e3100c43cc09d854904f921924b1429",
+/// FunctionGemma 270M by Google, under the Gemma Terms of Use, fine-tuned by us with the same examples.
+const SMALL_MODEL: ModelFile = ModelFile {
+    name: "kirja-functiongemma-270m-Q8_0.gguf",
+    url: "https://huggingface.co/kirjanpito/kirja-functiongemma-270m-GGUF/resolve/734e587cff187594b43704b185100fad311e653b/kirja-functiongemma-270m-Q8_0.gguf",
+    bytes: 291_557_920,
+    sha256: "14b4c7b0a40f76b7b6bee86ca988a17d5bb9c88b24526ece58d7c6950da03d2c",
 };
 
-/// The file of a model that kirja doesn't use any more, and an unfinished download of it.
-fn old_model_paths(dir: &Path) -> [PathBuf; 2] {
-    [dir.join(OLD_MODEL), dir.join(format!("{OLD_MODEL}.part"))]
+/// The models that read the text of photos: one finds the lines, and the other reads them. By
+/// PaddleOCR, Apache 2.0. All language models use the same ones.
+pub const PHOTO_READERS: [ModelFile; 2] = [
+    ModelFile {
+        name: "PP-OCRv5_mobile_det.onnx",
+        url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx",
+        bytes: 4_826_518,
+        sha256: "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+    },
+    ModelFile {
+        name: "latin_PP-OCRv5_mobile_rec.onnx",
+        url: "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/89d3a50e2c27e2e7cceeab0e944c25c807d5db4f/inference.onnx",
+        bytes: 8_042_023,
+        sha256: "7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498",
+    },
+];
+
+/// The model of kirja 0.29, which isn't used any more.
+const OLD_MODEL: &str = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf";
+/// What read photos before kirja 0.31.
+const OLD_PHOTO_MODEL: &str = "mmproj-gemma-4-E2B-it-Q8_0.gguf";
+
+/// The file and an unfinished download of it.
+fn paths(dir: &Path, name: &str) -> [PathBuf; 2] {
+    [dir.join(name), dir.join(format!("{name}.part"))]
 }
 
 /// Whether there is something of a model that kirja doesn't use any more.
 pub fn has_old_model(dir: &Path) -> bool {
-    old_model_paths(dir).iter().any(|p| p.is_file())
+    paths(dir, OLD_MODEL).iter().any(|p| p.is_file())
 }
 
-/// Delete a model that kirja doesn't use any more.
-pub fn delete_old_model(dir: &Path) -> Result<(), String> {
-    old_model_paths(dir)
+/// Whether there is any file that kirja doesn't use any more.
+pub fn has_old_files(dir: &Path) -> bool {
+    has_old_model(dir) || paths(dir, OLD_PHOTO_MODEL).iter().any(|p| p.is_file())
+}
+
+/// Delete what kirja doesn't use any more.
+pub fn delete_old_files(dir: &Path) -> Result<(), String> {
+    [OLD_MODEL, OLD_PHOTO_MODEL]
         .iter()
-        .try_for_each(|p| remove_if_there(p))
+        .flat_map(|name| paths(dir, name))
+        .try_for_each(|p| remove_if_there(&p))
 }
 
 fn remove_if_there(path: &Path) -> Result<(), String> {
@@ -473,7 +528,7 @@ mod tests {
 
     #[test]
     fn the_files_are_fixed_revisions() {
-        for file in [MODEL, PHOTO_MODEL] {
+        for file in [LARGE_MODEL, SMALL_MODEL, PHOTO_READERS[0], PHOTO_READERS[1]] {
             assert_eq!(file.sha256.len(), 64);
             let revision = file.url.split("/resolve/").nth(1).unwrap();
             assert_eq!(revision.find('/'), Some(40), "{}", file.url);

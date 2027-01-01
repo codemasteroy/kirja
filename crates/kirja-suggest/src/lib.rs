@@ -15,9 +15,8 @@ pub mod download;
 pub mod process;
 #[cfg(feature = "app")]
 mod purchase;
+#[cfg(feature = "app")]
+pub mod receipt;
 
 #[cfg(feature = "app")]
-pub use purchase::{
-    purchase_vat, question, seller_from_photo, PurchaseAccounts, PurchaseVat, MIN_CONFIDENCE,
-    PHOTO_REQUEST,
-};
+pub use purchase::{purchase_vat, question, PurchaseAccounts, PurchaseVat};
