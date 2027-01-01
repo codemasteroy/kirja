@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Selite Suggestions on iPhone:** Kirja Kuitti now suggests a *Selite* from the photo of a receipt on iPhones with Apple Intelligence turned on. Before, it never did, because Apple doesn't list Finnish among the languages of its model. The model answers Finnish receipts all the same. The shop is suggested only if its name is on the receipt. Without it, *Selite* tells only what was bought, such as `Kopiopaperi`.
+- **Updated Library:** `zbus`, which the desktop app uses on Linux, is updated to 5.19.3. It fixes a deadlock (RUSTSEC-2026-0752).
 
 ## [0.30.0] - 2026-12-31
 
