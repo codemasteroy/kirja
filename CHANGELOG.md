@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.30.2] - 2027-01-01
+
+### Fixed
+- **Cancelling Account Suggestions:** *Keskeytä* in the preview of a bank statement now also discards the suggestion that the language model is still working on. Before, it could still change the account and VAT of a row. Suggestions already shown are kept. Thanks to Petri Rosenström ([@prosenstrom](https://github.com/prosenstrom)) for the report and the fix (#301).
+- **Flaky UI Tests:** Two tests that open another ledger in the middle of a change no longer fail now and then in WebKit (#291).
+
 ## [0.30.1] - 2027-01-01
 
 ### Fixed
