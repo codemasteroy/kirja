@@ -4206,6 +4206,16 @@ fn the_user_can_choose_the_small_model() {
     assert_eq!(status()["models"], json!(["large", "small"]));
     assert_eq!(status()["model"], "large");
     install(dir.path(), "model");
+    // Left from something that went wrong: a part of an installed file, and a part that is too large
+    install(dir.path(), "model.part");
+    assert_eq!(status()["downloaded_bytes"], 5);
+    assert_eq!(status()["is_partly_downloaded"], false);
+    std::fs::write(dir.path().join("models/photos.part"), "1234567").unwrap();
+    assert_eq!(status()["downloaded_bytes"], 10);
+    assert_eq!(status()["bytes"], 15);
+    for part in ["model.part", "photos.part"] {
+        std::fs::remove_file(dir.path().join("models").join(part)).unwrap();
+    }
 
     choose("small");
     assert_eq!(status()["model"], "small");
@@ -4232,6 +4242,10 @@ fn the_user_can_choose_the_small_model() {
     h.ok("delete_model", json!({}));
     assert_eq!(status()["has_files"], false);
     assert!(!dir.path().join("models/photos").exists());
+    install(dir.path(), "photos2");
+    assert_eq!(status()["has_files"], true);
+    h.ok("delete_model", json!({}));
+    assert!(!dir.path().join("models/photos2").exists());
     let error = h.err("choose_model", json!({ "model": "../x" }));
     assert!(error.contains("ei voi käyttää"), "{error}");
 }

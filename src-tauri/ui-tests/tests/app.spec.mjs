@@ -5869,6 +5869,7 @@ test.describe("language model", () => {
       await app.page.keyboard.press("F10");
       await expect(app.page.locator("#model-status")).toHaveText("Tietokone on <b>liian</b> vanha.");
       await expect(app.page.locator("#model-card button:visible")).toHaveCount(0);
+      await expect(app.page.locator("#model-choice")).toBeHidden();
     });
   });
 

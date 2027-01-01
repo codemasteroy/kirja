@@ -29,6 +29,8 @@ pub struct Reader {
     finder: Model,
     reader: Model,
     threads: std::sync::Arc<ThreadPool>,
+    /// What the classes of the second model mean, after the first one, which is no character.
+    characters: Vec<&'static str>,
 }
 
 /// A line of text in the photo.
@@ -49,6 +51,7 @@ impl Reader {
             finder: Model::load_file(finder)?,
             reader: Model::load_file(reader)?,
             threads: std::sync::Arc::new(ThreadPool::with_num_threads(threads)),
+            characters: CHARACTERS.lines().chain([" "]).collect(),
         })
     }
 
@@ -125,9 +128,7 @@ impl Reader {
         );
         let output: NdTensor<f32, 3> = self.run(&self.reader, input)?.try_into()?;
         let [_, _, classes] = output.shape();
-        let characters: Vec<&str> = CHARACTERS.lines().chain([" "]).collect();
-        // The first class is no character.
-        if classes != characters.len() + 1 {
+        if classes != self.characters.len() + 1 {
             return Err("unexpected output of the OCR model".into());
         }
         let (mut text, mut sure, mut count, mut last) = (String::new(), 0.0, 0, 0);
@@ -135,7 +136,7 @@ impl Reader {
             let best = (0..).zip(step).max_by(|a, b| a.1.total_cmp(b.1));
             let (class, probability) = best.ok_or("no output")?;
             if class != 0 && class != last {
-                text += characters[class - 1];
+                text += self.characters[class - 1];
                 sure += probability;
                 count += 1;
             }
@@ -250,4 +251,64 @@ fn rows(mut read: Vec<(Line, String)>) -> String {
         texts.join(" ")
     });
     texts.collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDTH: usize = 200;
+
+    /// A map with these boxes of text: x, y, width, height, and how much it goes down for each pixel.
+    fn map(boxes: &[(usize, usize, usize, usize, f32)], probability: f32) -> Vec<f32> {
+        let mut map = vec![0.0; WIDTH * 100];
+        for (x, y, width, height, slope) in boxes {
+            for (i, j) in (0..*width).flat_map(|i| (0..*height).map(move |j| (i, j))) {
+                let down = (i as f32 * slope) as usize;
+                map[(y + j + down) * WIDTH + x + i] = probability;
+            }
+        }
+        map
+    }
+
+    #[test]
+    fn lines_are_found_without_the_noise() {
+        let found = lines(
+            &map(&[(10, 20, 60, 6, 0.0), (150, 50, 3, 3, 0.0)], 0.9),
+            WIDTH,
+        );
+        assert_eq!(found.len(), 1);
+        let l = found[0];
+        assert_eq!((l.x, l.y, l.cos), (40.0, 23.0, 1.0));
+        let grow = 6.0 * GROW;
+        assert!(
+            (l.half_width - 30.0 - grow).abs() < 0.01 && (l.half_height - 3.0 - grow).abs() < 0.01
+        );
+        // Not sure enough
+        assert!(lines(&map(&[(10, 20, 60, 6, 0.0)], 0.5), WIDTH).is_empty());
+        // To the last pixel
+        assert_eq!(lines(&map(&[(140, 94, 60, 6, 0.0)], 0.9), WIDTH).len(), 1);
+    }
+
+    #[test]
+    fn a_product_and_its_price_are_on_one_row() {
+        for slope in [0.0, 0.1] {
+            let down = |x: usize| (x as f32 * slope) as usize;
+            let boxes = [
+                (110, 10 + down(100), 30, 6, slope),
+                (10, 10, 80, 6, slope),
+                (10, 30, 80, 6, slope),
+            ];
+            let read = boxes
+                .iter()
+                .zip(["1,90", "Pulla", "Kahvi"])
+                .map(|(b, text)| {
+                    let line = lines(&map(&[*b], 0.9), WIDTH)[0];
+                    assert!((line.sin.atan2(line.cos) - slope.atan()).abs() < 0.03);
+                    (line, text.to_string())
+                });
+            assert_eq!(rows(read.collect()), "Pulla 1,90\nKahvi");
+        }
+        assert_eq!(rows(Vec::new()), "");
+    }
 }

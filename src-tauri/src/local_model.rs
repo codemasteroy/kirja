@@ -42,6 +42,8 @@ pub struct LocalModel {
     /// Held while a download starts and while the files are deleted, so that only one happens.
     files_lock: Mutex<()>,
     cancel: AtomicBool,
+    /// Of the file that is downloaded now, the first one that isn't installed.
+    downloaded_bytes: AtomicU64,
 }
 
 impl LocalModel {
@@ -211,8 +213,15 @@ pub fn get_model_status<R: Runtime>(
     let files = local.files(model);
     let is_installed = model.file.is_installed(&dir);
     let is_downloading = local.is_downloading.load(Acquire);
-    let part_bytes: u64 = files.iter().map(|f| f.downloaded_bytes(&dir)).sum();
-    let installed = files.iter().filter(|f| f.is_installed(&dir));
+    let missing: Vec<_> = files.iter().filter(|f| !f.is_installed(&dir)).collect();
+    let mut parts: Vec<u64> = missing.iter().map(|f| f.downloaded_bytes(&dir)).collect();
+    if let (true, Some(now)) = (is_downloading, parts.first_mut()) {
+        *now = local.downloaded_bytes.load(Relaxed);
+    }
+    let left: u64 = (missing.iter().zip(&parts))
+        .map(|(f, part)| f.bytes.saturating_sub(*part))
+        .sum();
+    let bytes = files.iter().map(|f| f.bytes).sum();
     Ok(ModelStatus {
         models: local.models().iter().map(|m| m.id).collect(),
         model: model.id,
@@ -224,13 +233,14 @@ pub fn get_model_status<R: Runtime>(
             || (local.unusable_files())
                 .any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0)
             || is_installed
-            || part_bytes > 0
-            || (local.reads_photos(&dir) && !local.is_other_installed(model, &dir)),
+            || files.iter().any(|f| f.downloaded_bytes(&dir) > 0)
+            || (local.photo_readers().iter().any(|f| f.is_installed(&dir))
+                && !local.is_other_installed(model, &dir)),
         reads_photos: is_installed && local.reads_photos(&dir),
         is_downloading,
-        is_partly_downloaded: part_bytes > 0,
-        downloaded_bytes: installed.map(|f| f.bytes).sum::<u64>() + part_bytes,
-        bytes: files.iter().map(|f| f.bytes).sum(),
+        is_partly_downloaded: parts.iter().any(|part| *part > 0),
+        downloaded_bytes: bytes - left,
+        bytes,
     })
 }
 
@@ -252,7 +262,12 @@ pub fn choose_model<R: Runtime>(
     let dir = local.dir(&app)?;
     std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(dir.join(CHOSEN), model))
-        .map_err(|e| format!("Valintaa ei voitu tallentaa: {e}"))
+        .map_err(|e| format!("Valintaa ei voitu tallentaa: {e}"))?;
+    // Frees the memory of the other one. If it is answering, the next question replaces it.
+    if let Ok(mut process) = local.process.try_lock() {
+        *process = None;
+    }
+    Ok(())
 }
 
 /// Download the model and what reads photos. Goes on from where an earlier download ended.
@@ -275,7 +290,9 @@ pub async fn download_model<R: Runtime>(
         // First, so that both don't need to fit on the disk.
         delete_old_files(&dir)?;
         for file in local.files(local.model(&dir)?) {
-            file.download(&dir, &AtomicU64::new(0), &local.cancel)?;
+            let progress = &local.downloaded_bytes;
+            progress.store(file.downloaded_bytes(&dir), Relaxed);
+            file.download(&dir, progress, &local.cancel)?;
         }
         Ok(())
     })

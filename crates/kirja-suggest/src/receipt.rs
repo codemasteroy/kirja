@@ -77,7 +77,7 @@ pub fn describe(text: &str) -> Option<String> {
         if letters(name) >= 3
             && !starts_with(name, NOT_NAMES)
             && !name.contains('/')
-            && !name.ends_with("klo")
+            && plain(name).split_whitespace().last() != Some("klo")
         {
             purchases.push(name);
         }
@@ -152,7 +152,11 @@ fn without_price(row: &str) -> Option<&str> {
         .0;
     let (name, price) = row.split_at(start);
     let cents = price.rsplit([',', '.']).next()?;
-    let has_cents = price.len() > cents.len() && cents.len() == 2;
+    let has_cents = price.len() > cents.len()
+        && cents.len() == 2
+        && cents.chars().all(|c| c.is_ascii_digit())
+        // A date, such as `12.04.26`
+        && price.matches('.').count() < 2;
     (has_cents && (name.is_empty() || name.ends_with(' '))).then(|| name.trim_end())
 }
 
@@ -198,6 +202,10 @@ mod tests {
                 "00100 HELSINKI\n09 123 4567 Helsinki\nRavintola 1904 5.1.2026 12:04 1234567-8\nEspoo\n\
                  Maito 1,09 B\nLeipä 2,49 € A\nOlut 4,7 % 3,00 25,5 %\nALV 14 %",
                 "Ravintola 1904 — Maito, Leipä, Olut 4,7 %",
+            ),
+            (
+                "Kioski 12.04.26\nKLO 12.04\nLehti 3,00\nPullo 1,--",
+                "Kioski — Lehti",
             ),
             (
                 "p. 044-5376146\nP. Virtanen Oy\nParturi-kampaamo\nYHTEENSÄ 30,00",

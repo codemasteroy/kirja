@@ -2959,7 +2959,7 @@ function renderModelCard() {
   const s = modelStatus;
   $("model-card").classList.toggle("hidden", !s.is_available);
   if (!s.is_available) return;
-  $("model-choice").classList.toggle("hidden", s.models.length < 2);
+  $("model-choice").classList.toggle("hidden", s.models.length < 2 || Boolean(s.unsuitable_reason));
   for (const radio of document.querySelectorAll('#model-choice input')) {
     radio.checked = radio.value === s.model;
     radio.disabled = s.is_downloading;
