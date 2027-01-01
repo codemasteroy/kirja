@@ -6141,7 +6141,7 @@ test.describe("language model", () => {
       await expect.poll(() => app.calls("save_staged_voucher")).toHaveLength(1);
       const [{ args }] = await app.calls("save_staged_voucher");
       expect(args.input.notes).toBe(
-        "Kuitin summa: 113,50 €\nKielimalli luki selitteen kuvasta ja ehdotti tiliä 7800. Tarkista ennen hyväksymistä.",
+        "Kuitin summa: 113,50 €\nSelite luettiin kuvasta tekstintunnistuksella, ja kielimalli ehdotti tiliä 7800. Tarkista ennen hyväksymistä.",
       );
       expect(args.input.lines).toHaveLength(3);
       expect(args.input.lines[0]).toMatchObject({ account_code: "7800", vat_code: "OSTO135" });

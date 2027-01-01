@@ -83,6 +83,13 @@ impl LocalModel {
         models
     }
 
+    /// The large model stays on the disk if the computer has less memory than before.
+    fn unusable_files(&self) -> impl Iterator<Item = ModelFile> {
+        (self.models.unwrap_or(MODELS).into_iter())
+            .filter(|m| !computer::has_memory(m.min_memory_bytes))
+            .map(|m| m.file)
+    }
+
     fn photo_readers(&self) -> [ModelFile; 2] {
         self.photo_readers.unwrap_or(PHOTO_READERS)
     }
@@ -99,8 +106,7 @@ impl LocalModel {
 
     /// Whether what reads photos is also for another model.
     fn is_other_installed(&self, model: Model, dir: &Path) -> bool {
-        let models = self.models.unwrap_or(MODELS);
-        (models.iter()).any(|m| m.id != model.id && m.file.is_installed(dir))
+        (self.models().iter()).any(|m| m.id != model.id && m.file.is_installed(dir))
     }
 
     /// The model the user chose, or the best one.
@@ -215,6 +221,8 @@ pub fn get_model_status<R: Runtime>(
         is_installed,
         has_old_model: has_old_model(&dir) && !is_installed,
         has_files: has_old_files(&dir)
+            || (local.unusable_files())
+                .any(|f| f.is_installed(&dir) || f.downloaded_bytes(&dir) > 0)
             || is_installed
             || part_bytes > 0
             || (local.reads_photos(&dir) && !local.is_other_installed(model, &dir)),
@@ -319,7 +327,9 @@ pub async fn delete_model<R: Runtime>(
         }
         *process = None;
         let model = local.model(&dir)?;
-        model.file.delete(&dir)?;
+        for file in local.unusable_files().chain([model.file]) {
+            file.delete(&dir)?;
+        }
         if !local.is_other_installed(model, &dir) {
             for file in local.photo_readers() {
                 file.delete(&dir)?;

@@ -4253,6 +4253,10 @@ fn only_the_small_model_is_offered_with_little_memory() {
     assert_eq!(status["is_installed"], false);
     assert_eq!(status["unsuitable_reason"], Value::Null);
     h.err("choose_model", json!({ "model": "large" }));
+    // It can't be chosen, but it can be deleted.
+    assert_eq!(status["has_files"], true);
+    h.ok("delete_model", json!({}));
+    assert!(!dir.path().join("models/model").exists());
 }
 
 #[cfg(unix)]

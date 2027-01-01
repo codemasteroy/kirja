@@ -15,7 +15,6 @@ const NOT_NAMES: &[&str] = &[
     "receipt",
     "lasku",
     "puh",
-    "p",
     "tel",
     "y-tunnus",
     "ytunnus",
@@ -61,7 +60,8 @@ pub fn describe(text: &str) -> Option<String> {
     let rows: Vec<&str> = (text.lines().map(str::trim))
         .filter(|r| !r.is_empty())
         .collect();
-    let seller_at = (rows.iter().take(MAX_SELLER_ROWS)).position(|r| is_seller(r))?;
+    let (seller_at, seller) = (rows.iter().take(MAX_SELLER_ROWS).enumerate())
+        .find_map(|(i, row)| Some((i, seller(row)?)))?;
     let mut purchases = Vec::new();
     for (i, row) in rows.iter().enumerate().skip(seller_at + 1) {
         if starts_with(row, TOTALS) {
@@ -83,9 +83,8 @@ pub fn describe(text: &str) -> Option<String> {
         }
     }
     purchases.truncate(MAX_PURCHASES);
-    let seller = rows[seller_at];
     let all = if purchases.is_empty() {
-        seller.to_string()
+        seller
     } else {
         format!("{seller} — {}", purchases.join(", "))
     };
@@ -97,10 +96,23 @@ pub fn describe(text: &str) -> Option<String> {
     )
 }
 
-fn is_seller(row: &str) -> bool {
-    let digits = row.chars().filter(char::is_ascii_digit).count();
-    // An address, a phone number or a date has more digits.
-    letters(row) >= 2 && digits < 3 && !is_address(row) && !starts_with(row, NOT_NAMES)
+/// The seller, if the row names it.
+fn seller(row: &str) -> Option<String> {
+    if without_price(row).is_some() || is_address(row) || starts_with(row, NOT_NAMES) {
+        return None;
+    }
+    // A date, a time or a business ID can be beside the name.
+    let is_name = |w: &&str| {
+        letters(w) > 0
+            || !w.contains(|c: char| c.is_ascii_digit())
+            || w.chars().all(|c| c.is_ascii_digit())
+    };
+    let name = row.split_whitespace().filter(is_name);
+    let name = name.collect::<Vec<_>>().join(" ");
+    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).count();
+    // A phone number has more digits than a name such as `Ravintola 1904`, and a postcode comes first.
+    let has_postcode = name.split(' ').next().is_some_and(|w| digits(w) == 5);
+    (letters(&name) >= 2 && digits(&name) < 6 && !has_postcode).then_some(name)
 }
 
 /// Such as `Satamatie 7 B`
@@ -116,8 +128,19 @@ fn is_address(row: &str) -> bool {
     is_street && row.chars().any(|c| c.is_ascii_digit())
 }
 
-/// The row without the price at its end, or `None` if there isn't one.
+/// The row without the price at its end, or `None` if there isn't one. The class or rate of VAT can be
+/// after the price, as in `1,09 B` or `1,09 14 %`.
 fn without_price(row: &str) -> Option<&str> {
+    let row = match row.strip_suffix('%') {
+        Some(start) => start
+            .trim_end()
+            .trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.')),
+        None => row
+            .strip_suffix(|c: char| c.is_ascii_uppercase())
+            .filter(|start| start.ends_with(' '))
+            .unwrap_or(row),
+    }
+    .trim_end();
     let row = ["€", "EUR", "eur", "e"]
         .iter()
         .find_map(|unit| row.strip_suffix(unit))
@@ -172,13 +195,28 @@ mod tests {
                 "HSL HRT",
             ),
             (
+                "00100 HELSINKI\n09 123 4567 Helsinki\nRavintola 1904 5.1.2026 12:04 1234567-8\nEspoo\n\
+                 Maito 1,09 B\nLeipä 2,49 € A\nOlut 4,7 % 3,00 25,5 %\nALV 14 %",
+                "Ravintola 1904 — Maito, Leipä, Olut 4,7 %",
+            ),
+            (
+                "p. 044-5376146\nP. Virtanen Oy\nParturi-kampaamo\nYHTEENSÄ 30,00",
+                "P. Virtanen Oy",
+            ),
+            (
                 "A & B\na 1,00\nYksi 1,00\nKaksi 2,00\nKolme 3,00\nNeljä 4,00",
                 "A & B — Yksi, Kaksi, Kolme",
             ),
         ] {
             assert_eq!(describe(text).as_deref(), Some(want));
         }
-        for nothing in ["", "12,50", "KUITTI\n5.1.2026 12:04", "00100 2,00\n€"] {
+        for nothing in [
+            "",
+            "12,50",
+            "KUITTI\n5.1.2026 12:04",
+            "00100 2,00\n€",
+            "KUITTI\nLounas 12,50 B",
+        ] {
             assert_eq!(describe(nothing), None, "{nothing}");
         }
     }
@@ -190,5 +228,8 @@ mod tests {
         assert_eq!(without_price("Ä€"), None);
         assert_eq!(without_price("1,00"), Some(""));
         assert_eq!(without_price("v1,00"), None);
+        assert_eq!(without_price("Olut 4,7 %"), None);
+        assert_eq!(without_price("%"), None);
+        assert_eq!(without_price("B"), None);
     }
 }

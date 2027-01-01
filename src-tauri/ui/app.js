@@ -3227,10 +3227,11 @@ $("btn-draft-suggest").addEventListener("click", async () => {
 // Saved with the draft, so whoever approves it also knows where the suggestion came from.
 function addModelNote({ description, chosen_account }) {
   const parts = [];
-  if (description) parts.push("luki selitteen kuvasta");
-  if (chosen_account) parts.push(`ehdotti tiliä ${chosen_account}`);
+  if (description) parts.push("selite luettiin kuvasta tekstintunnistuksella");
+  if (chosen_account) parts.push(`kielimalli ehdotti tiliä ${chosen_account}`);
   if (!parts.length) return;
-  const note = `Kielimalli ${parts.join(" ja ")}. Tarkista ennen hyväksymistä.`;
+  const text = parts.join(", ja ");
+  const note = `${text[0].toUpperCase()}${text.slice(1)}. Tarkista ennen hyväksymistä.`;
   const others = (editingDraftNotes || "").split("\n").filter((l) => l && l !== note);
   editingDraftNotes = [...others, note].join("\n");
   $("editing-draft-notes").textContent = editingDraftNotes;

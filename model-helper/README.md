@@ -25,11 +25,13 @@ app looks for it. Without it the app works as usual and does not show the featur
 `build.yml` builds it for releases, and signs and packs it with the app (`src-tauri/tauri.model.conf.json`).
 `model-helper.yml` builds and packs it on every system when something it depends on has changed.
 
-## Measuring with a ledger
+## Reading photos
 
 The OCR (`src/ocr.rs`) runs two models of PaddleOCR with [`rten`](https://crates.io/crates/rten), which is
 Rust. `src/latin.txt` has the characters of the second one, from its `inference.yml`. Of 48 made-up receipt
 photos, it read the seller right from 47, in about 1 s each.
+
+## Measuring with a ledger
 
 The trials so far were made with invented purchases. To see how well it works for a real ledger, run
 this on your own computer. It opens the ledger only for reading and prints only totals:
